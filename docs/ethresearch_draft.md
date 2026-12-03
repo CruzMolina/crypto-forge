@@ -1,7 +1,5 @@
 # Empirical Tests of Width-Based Reversible-Circuit Obfuscation: The Width Paradox, Adaptive Dependency-Cone Slicing, and Why Median Expansion Is a Mirage
 
-> **Draft only — local working copy (not posted).**
-
 ## Motivation
 
 Recent discussion around non-lattice reversible-circuit obfuscation (Canetti–Chamon–Mucciolo–Ruckenstein Local Mixing, and Vitalik's width-based / "bigkey" + parallel-cover-work intuition) asks whether scaling global circuit width $W$ and nonlinear mask degree $r$ pushes algebraic tensor-power attacks past practical compute budgets ($O(\binom{W}{d}^3) = O(W^{3d})$).
@@ -57,5 +55,7 @@ That turned out to be a **benchmarking mirage** caused by window-cap dilution (`
 
 - **What this implies for bigkey / width-based obfuscators:** Probabilistic/random helper coupling leaves a fatal lower tail of small dependency cones that an adaptive-$L$ attacker exploits cheaply. Stopping local dependency-cone slicing requires **deterministic worst-case cone expansion** (e.g., an expander-graph mixing schedule guaranteeing that *every* window's minimum backward cone exceeds the algebraic budget) with any mask refreshes fused inside wide mixing layers rather than emitted as per-wire gadgets.
 - **Threat-model caveat:** Window selection and backward cone slicing are 100% black-box (using only the published gate list $\mathcal{G}$), while the recovery metric tests whether known deeper births of $C$ lie in the cubic $\mathbb{F}_2$-span of those cones (following Local Mixing §1.3's exposure census). Positive recovery is a concrete local algebraic distinguisher / leak (`< 2^-256` false-positive rate via 256 independent validation inputs), rather than full blind circuit reconstruction. Tested at $n \in \{14, 16\}$, $|C| \in \{36, 44\}$.
+- **Clean-room constructions:** Benchmarks test our open-source Local-Mixing-inspired reversible constructions (`src/crypto_forge/obfuscator.py`), not the CCMR authors' original binary.
+- **Conservative attacker lower bound:** Experiment 4D used non-overlapping `stride = L` tiling for speed; an overlapping `stride = L/2` scan is strictly stronger, so the `18/54`–`9/54` breaks are conservative lower bounds.
 
 *(Full reproducible code, deterministic seeds, CSVs, and 4 figures: https://github.com/CruzMolina/crypto-forge)*

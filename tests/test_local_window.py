@@ -1,0 +1,79 @@
+"""Tests for active-wire local-window & dependency-cone attacks and interleaved cover obfuscators."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from crypto_forge.attacks.local_window import (
+    extract_target_backward_cones,
+    extract_window_active_wires,
+    run_local_window_attack,
+)
+from crypto_forge.circuit import Circuit, Gate, random_bitsliced_inputs, random_reversible_circuit
+from crypto_forge.obfuscator import obfuscate_interleaved_cover, obfuscate_masked_band
+
+
+@pytest.mark.parametrize("mode", ["whole_fire", "unit_uncoupled", "unit_coupled"])
+@pytest.mark.parametrize("n_copies", [1, 2, 4])
+def test_interleaved_cover_preserves_honest_slice(mode: str, n_copies: int) -> None:
+    """All interleaved cover modes preserve G(x, 0^{W-n})[ans] == C(x) across 1,024 inputs."""
+    secret = random_reversible_circuit(n_wires=8, n_gates=18, seed=19)
+    x = random_bitsliced_inputs(8, 1024, seed=23)
+    expected = secret.eval_bitsliced(x)
+
+    obf = obfuscate_interleaved_cover(
+        secret,
+        n_copies=n_copies,
+        mask_degree=3,
+        mask_count=1,
+        interleave_mode=mode,
+        coupling_per_unit=2,
+        seed=31 + n_copies,
+    )
+    assert all(g.num_controls <= 2 for g in obf.circuit.gates)
+    assert np.array_equal(obf.eval_honest(x), expected)
+
+
+def test_backward_cone_isolates_uncoupled_interleaved_components() -> None:
+    """Backward dependency cone separates two disjoint circuits interleaved gate-by-gate."""
+    # Component A uses wires {0, 1, 2}; Component B uses wires {3, 4, 5}, interleaved 1-by-1.
+    gates = [
+        Gate(target=0, c1=1, p1=0, c2=2, p2=0),
+        Gate(target=3, c1=4, p1=0, c2=5, p2=0),
+        Gate(target=0, c1=1, p1=1, c2=2, p2=0),
+        Gate(target=3, c1=4, p1=1, c2=5, p2=0),
+    ]
+    circ = Circuit(n_wires=6, gates=gates)
+    assert extract_window_active_wires(circ, 0, 4) == [0, 1, 2, 3, 4, 5]
+    cones = extract_target_backward_cones(circ, 0, 4, min_target_writes=2)
+    assert cones == [[0, 1, 2], [3, 4, 5]]
+
+
+def test_local_window_cone_breaks_wide_degree3_mask() -> None:
+    """Dependency-cone cubic attack recovers hidden births on a wide W=96 degree-3 circuit."""
+    secret = random_reversible_circuit(n_wires=14, n_gates=28, seed=101)
+    obf = obfuscate_masked_band(secret, mask_degree=3, mask_count=1, band_wires=68, seed=17)
+    assert obf.circuit.n_wires == 96
+
+    res = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=44,
+        max_windows=40,
+        mode="cone",
+        max_k=20,
+        seed=2026,
+    )
+    assert res.deeper_births > 0
+    assert res.recovered_births > 0
+    assert res.algebraic_reduction_ratio > 50.0
+
+
+def test_local_window_saturation_guard() -> None:
+    """Refuse to run degree-3 local attack when M(max_k, 3) saturates 2^n."""
+    secret = random_reversible_circuit(n_wires=8, n_gates=12, seed=5)
+    obf = obfuscate_masked_band(secret, mask_degree=3, mask_count=1, band_wires=16, seed=6)
+    with pytest.raises(ValueError, match="saturates"):
+        run_local_window_attack(secret, obf, degree=3, max_k=14)

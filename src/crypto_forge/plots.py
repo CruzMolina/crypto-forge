@@ -123,4 +123,96 @@ def generate_plots(results_dir: Path) -> list[Path]:
     plt.close(fig)
     saved.append(p3)
 
+    # --- Figure 4: Active-Wire Local-Window & Dependency-Cone Scaling ---
+    if "exp4_local_window" in data:
+        exp4 = data["exp4_local_window"]
+        w_rows = exp4["width_illusion"]
+        c_rows = exp4["coupling_frontier"]
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2), dpi=160)
+
+        # Panel A: Width Illusion (global M(W,3) vs local k_cone & recovery)
+        widths = sorted({int(r["width"]) for r in w_rows})
+        win_ks = [float(np.mean([r["win_median_k"] for r in w_rows if r["width"] == w])) for w in widths]
+        cone_ks = [float(np.mean([r["cone_median_max_k"] for r in w_rows if r["width"] == w])) for w in widths]
+        cone_rec = [100.0 * float(np.mean([r["cone_recovery_rate"] for r in w_rows if r["width"] == w])) for w in widths]
+        win_rec = [100.0 * float(np.mean([r["win_recovery_rate"] for r in w_rows if r["width"] == w])) for w in widths]
+
+        ax1.plot(widths, win_ks, "s--", color="#ff7f0e", linewidth=2, label="Naive window active wires ($k_{win}$)")
+        ax1.plot(widths, cone_ks, "o-", color="#d62728", linewidth=2.4, label="Backward dependency cone ($k_{cone}$)")
+        ax1.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Attacker cubic budget ($k_{max}=24$)")
+        ax1.set_xlabel("Global Circuit Width $W$ (wires)")
+        ax1.set_ylabel("Median Local Active Wires ($k$)")
+        ax1.set_title("A. Width Illusion on Degree-3 Masks ($n=16$)")
+        ax1.grid(True, alpha=0.25)
+
+        ax1b = ax1.twinx()
+        ax1b.bar(
+            [w - 4 for w in widths],
+            win_rec,
+            width=7,
+            alpha=0.22,
+            color="#ff7f0e",
+            label="Window cubic recovery (%)",
+        )
+        ax1b.bar(
+            [w + 4 for w in widths],
+            cone_rec,
+            width=7,
+            alpha=0.28,
+            color="#d62728",
+            label="Cone cubic recovery (%)",
+        )
+        ax1b.set_ylabel("Deeper Births Recovered (%)")
+        ax1b.set_ylim(0, 105)
+
+        h1, l1 = ax1.get_legend_handles_labels()
+        h2, l2 = ax1b.get_legend_handles_labels()
+        ax1.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8, frameon=True)
+
+        # Panel B: Parallel Cover & Coupling Frontier (P=4, mask_d3)
+        c_order = [
+            "whole_fire",
+            "unit_uncoupled",
+            "unit_coupled_c1",
+            "unit_coupled_c2",
+            "unit_coupled_c4",
+            "unit_coupled_c6",
+        ]
+        c_labels = [lbl for lbl in c_order if any(r["label"] == lbl for r in c_rows)]
+        cx = np.arange(len(c_labels))
+        c_win_k = [float(np.mean([r["win_median_k"] for r in c_rows if r["label"] == lbl])) for lbl in c_labels]
+        c_cone_k = [float(np.mean([r["cone_median_max_k"] for r in c_rows if r["label"] == lbl])) for lbl in c_labels]
+        c_cone_rec = [
+            100.0 * float(np.mean([r["cone_recovery_rate"] for r in c_rows if r["label"] == lbl])) for lbl in c_labels
+        ]
+        c_win_rec = [
+            100.0 * float(np.mean([r["win_recovery_rate"] for r in c_rows if r["label"] == lbl])) for lbl in c_labels
+        ]
+
+        ax2.plot(cx, c_win_k, "s--", color="#ff7f0e", linewidth=2, label="$k_{win}$ (naive window)")
+        ax2.plot(cx, c_cone_k, "o-", color="#1f77b4", linewidth=2.4, label="$k_{cone}$ (dependency slice)")
+        ax2.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Attacker cubic budget ($k_{max}=24$)")
+        ax2.set_xticks(cx)
+        ax2.set_xticklabels(c_labels, rotation=22, ha="right")
+        ax2.set_ylabel("Median Active Wires ($k$)")
+        ax2.set_title("B. Parallel Cover ($P=4$, deg-3): Interleaving vs. Coupling")
+        ax2.grid(True, alpha=0.25)
+
+        ax2b = ax2.twinx()
+        ax2b.bar(cx - 0.16, c_win_rec, width=0.3, alpha=0.25, color="#ff7f0e", label="Window recovery (%)")
+        ax2b.bar(cx + 0.16, c_cone_rec, width=0.3, alpha=0.30, color="#1f77b4", label="Cone recovery (%)")
+        ax2b.set_ylabel("Deeper Births Recovered (%)")
+        ax2b.set_ylim(0, 105)
+
+        h3, l3 = ax2.get_legend_handles_labels()
+        h4, l4 = ax2b.get_legend_handles_labels()
+        ax2.legend(h3 + h4, l3 + l4, loc="upper left", fontsize=8, frameon=True)
+
+        fig.tight_layout()
+        p4 = results_dir / "fig4_local_window_vs_width.png"
+        fig.savefig(p4)
+        plt.close(fig)
+        saved.append(p4)
+
     return saved

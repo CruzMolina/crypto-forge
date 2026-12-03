@@ -12,12 +12,14 @@ from typing import Any
 import numpy as np
 
 from crypto_forge.attacks.census import run_affine_census
+from crypto_forge.attacks.local_window import run_local_window_attack
 from crypto_forge.attacks.quadratic import run_quadratic_attack, time_tensor_elim
 from crypto_forge.attacks.resynthesis import run_resynthesis_attack
 from crypto_forge.attacks.sat import run_sat_preimage_attack
 from crypto_forge.circuit import Circuit, random_bitsliced_inputs, random_reversible_circuit
 from crypto_forge.obfuscator import (
     ObfuscatedCircuit,
+    obfuscate_interleaved_cover,
     obfuscate_local_mix,
     obfuscate_masked_band,
     obfuscate_parallel_cover,
@@ -245,28 +247,146 @@ def run_exp3_sat_preimage_scaling(
     return rows
 
 
+def run_exp4_local_window_scaling(
+    n_wires: int = 16,
+    n_gates: int = 36,
+    seeds: tuple[int, ...] = (101, 202, 303),
+    max_k: int = 24,
+    max_windows: int = 60,
+) -> dict[str, list[dict[str, Any]]]:
+    """Experiment 4: Active-Wire Local-Window & Dependency-Cone Cubic Attack Scaling.
+
+    Part 4A (Width Illusion): Sweeps global width W in {64, 96, 128, 192, 256} on degree-3
+    masked circuits (`mask_d3_k1`), testing whether width alone stops local algebraic extraction.
+
+    Part 4B (Interleaving & Coupling Frontier): At P=4 parallel cover circuits (degree-3 masks),
+    compares `whole_fire`, `unit_uncoupled`, and `unit_coupled` across coupling densities
+    c in {1, 2, 4, 6}, measuring k_win vs k_cone, recovery rates, and gate overhead.
+    """
+    width_rows: list[dict[str, Any]] = []
+    coupling_rows: list[dict[str, Any]] = []
+
+    for seed in seeds:
+        secret = random_reversible_circuit(n_wires, n_gates, seed=seed)
+
+        # Part 4A: Width sweep on mask_d3_k1 (W = 2*16 + band_wires)
+        for band_wires in (32, 64, 96, 160, 224):
+            obf = obfuscate_masked_band(
+                secret,
+                mask_degree=3,
+                mask_count=1,
+                band_wires=band_wires,
+                seed=seed + band_wires,
+            )
+            verify_honest_slice_contract(secret, obf, seed=seed + 55)
+            rw = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="window", max_k=max_k, seed=seed + 4000
+            )
+            rc = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="cone", max_k=max_k, seed=seed + 4000
+            )
+            width_rows.append(
+                {
+                    "seed": seed,
+                    "width": obf.circuit.n_wires,
+                    "band_wires": band_wires,
+                    "gates": len(obf.circuit),
+                    "global_monomials": rw.global_monomials,
+                    "deeper_births": rc.deeper_births,
+                    "win_median_k": rw.median_max_cone_k,
+                    "win_recovery_rate": round(rw.recovery_rate, 4),
+                    "win_sec": rw.elapsed_sec,
+                    "cone_median_max_k": rc.median_max_cone_k,
+                    "cone_p90_k": rc.p90_k,
+                    "cone_local_monomials": rc.median_local_monomials,
+                    "cone_reduction_ratio": rc.algebraic_reduction_ratio,
+                    "cone_recovery_rate": round(rc.recovery_rate, 4),
+                    "cone_sec": rc.elapsed_sec,
+                }
+            )
+
+        # Part 4B: Parallel cover P=4 interleaving & cross-slot coupling frontier
+        configs = [
+            ("whole_fire", "whole_fire", 0),
+            ("unit_uncoupled", "unit_uncoupled", 0),
+            ("unit_coupled_c1", "unit_coupled", 1),
+            ("unit_coupled_c2", "unit_coupled", 2),
+            ("unit_coupled_c4", "unit_coupled", 4),
+            ("unit_coupled_c6", "unit_coupled", 6),
+        ]
+        for label, mode_name, coup in configs:
+            obf = obfuscate_interleaved_cover(
+                secret,
+                n_copies=4,
+                mask_degree=3,
+                mask_count=1,
+                interleave_mode=mode_name,
+                coupling_per_unit=coup,
+                seed=seed + 700 + coup,
+            )
+            verify_honest_slice_contract(secret, obf, seed=seed + 88)
+            rw = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="window", max_k=max_k, seed=seed + 5000
+            )
+            rc = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="cone", max_k=max_k, seed=seed + 5000
+            )
+            coupling_rows.append(
+                {
+                    "seed": seed,
+                    "label": label,
+                    "interleave_mode": mode_name,
+                    "coupling_per_unit": coup,
+                    "width": obf.circuit.n_wires,
+                    "gates": len(obf.circuit),
+                    "gate_overhead": round(len(obf.circuit) / len(secret), 2),
+                    "global_monomials": rw.global_monomials,
+                    "deeper_births": rc.deeper_births,
+                    "win_median_k": rw.median_max_cone_k,
+                    "win_recovery_rate": round(rw.recovery_rate, 4),
+                    "cone_median_max_k": rc.median_max_cone_k,
+                    "cone_p90_k": rc.p90_k,
+                    "cone_exceeded_frac": round(
+                        rc.subsets_exceeded_budget / max(1, rc.subsets_within_budget + rc.subsets_exceeded_budget), 4
+                    ),
+                    "cone_recovery_rate": round(rc.recovery_rate, 4),
+                    "cone_sec": rc.elapsed_sec,
+                }
+            )
+
+    return {"width_illusion": width_rows, "coupling_frontier": coupling_rows}
+
+
 def run_all_benchmarks(out_dir: Path) -> dict[str, Any]:
-    """Run all three benchmark suites and persist JSON + CSV artifacts in `out_dir`."""
+    """Run all four benchmark suites and persist JSON + CSV artifacts in `out_dir`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.perf_counter()
 
-    print("[1/3] Running Experiment 1: Algebraic Exposure Phase Transition & Resynthesis...")
+    print("[1/4] Running Experiment 1: Algebraic Exposure Phase Transition & Resynthesis...")
     exp1 = run_exp1_exposure_phase_transition()
     print(f"      done ({len(exp1)} runs)")
 
-    print("[2/3] Running Experiment 2: Tensor-Power GF(2) Elimination Width Scaling...")
+    print("[2/4] Running Experiment 2: Tensor-Power GF(2) Elimination Width Scaling...")
     exp2 = run_exp2_tensor_power_scaling()
     print(f"      done ({len(exp2['measurements'])} width/degree points)")
 
-    print("[3/3] Running Experiment 3: CDCL SAT (CaDiCaL195) Preimage Inversion Scaling...")
+    print("[3/4] Running Experiment 3: CDCL SAT (CaDiCaL195) Preimage Inversion Scaling...")
     exp3 = run_exp3_sat_preimage_scaling()
     print(f"      done ({len(exp3)} SAT instances)")
+
+    print("[4/4] Running Experiment 4: Active-Wire Local-Window & Dependency-Cone Scaling...")
+    exp4 = run_exp4_local_window_scaling()
+    print(
+        f"      done ({len(exp4['width_illusion'])} width points, "
+        f"{len(exp4['coupling_frontier'])} coupling points)"
+    )
 
     payload = {
         "total_wall_sec": round(time.perf_counter() - t_start, 2),
         "exp1_exposure": exp1,
         "exp2_tensor_scaling": exp2,
         "exp3_sat_scaling": exp3,
+        "exp4_local_window": exp4,
     }
 
     (out_dir / "benchmarks.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -275,6 +395,8 @@ def run_all_benchmarks(out_dir: Path) -> dict[str, Any]:
         ("exp1_exposure.csv", exp1),
         ("exp2_tensor_scaling.csv", exp2["measurements"]),
         ("exp3_sat_scaling.csv", exp3),
+        ("exp4a_width_illusion.csv", exp4["width_illusion"]),
+        ("exp4b_coupling_frontier.csv", exp4["coupling_frontier"]),
     ]:
         if table:
             with (out_dir / name).open("w", newline="", encoding="utf-8") as f:

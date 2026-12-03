@@ -232,19 +232,18 @@ def _emit_closing_scramble(
     return gates
 
 
-def _compile_masked_fire(
+def _compile_masked_fire_units(
     gate: Gate,
     data_wires: Sequence[int],
     masks: dict[int, list[tuple[int, ...]]],
     helper_pool: Sequence[int],
     rng: np.random.Generator,
-) -> list[Gate]:
-    """Compile a logical gate on masked carriers without unmasking any operand."""
+) -> list[list[Gate]]:
+    """Compile a logical gate into atomic MCT units (each cleanly restoring dirty helpers)."""
     t_phys = data_wires[gate.target]
     if gate.c1 < 0:
-        return [Gate(target=t_phys)]
+        return [[Gate(target=t_phys)]]
 
-    # Expand operand 1: (x_{c1} ^ p1) ^ sum_{m in masks[c1]} prod(m)
     terms1: list[list[tuple[int, int]]] = [[(data_wires[gate.c1], gate.p1)]]
     for mon in masks[gate.c1]:
         terms1.append([(w, 0) for w in mon])
@@ -262,9 +261,8 @@ def _compile_masked_fire(
                 if merged is not None:
                     units.append(merged)
 
-    # Shuffle units so terms are not emitted in a predictable algebraic order.
     perm = rng.permutation(len(units))
-    emitted: list[Gate] = []
+    emitted_units: list[list[Gate]] = []
     for idx in perm:
         ctrls = units[int(idx)]
         forbidden = {t_phys} | {w for w, _ in ctrls}
@@ -275,12 +273,24 @@ def _compile_masked_fire(
                 f"insufficient dirty helpers: need {k_need}, have {len(avail)} "
                 f"(increase band_wires)"
             )
-        if k_need > 0:
-            picked = [int(w) for w in rng.choice(avail, size=k_need, replace=False)]
-        else:
-            picked = []
-        emitted.extend(emit_mct_dirty(t_phys, ctrls, picked))
-    return emitted
+        picked = [int(w) for w in rng.choice(avail, size=k_need, replace=False)] if k_need > 0 else []
+        emitted_units.append(emit_mct_dirty(t_phys, ctrls, picked))
+    return emitted_units
+
+
+def _compile_masked_fire(
+    gate: Gate,
+    data_wires: Sequence[int],
+    masks: dict[int, list[tuple[int, ...]]],
+    helper_pool: Sequence[int],
+    rng: np.random.Generator,
+) -> list[Gate]:
+    """Compile a logical gate on masked carriers without unmasking any operand."""
+    return [
+        g
+        for unit in _compile_masked_fire_units(gate, data_wires, masks, helper_pool, rng)
+        for g in unit
+    ]
 
 
 def obfuscate_masked_band(
@@ -509,6 +519,164 @@ def obfuscate_parallel_cover(
         answer_slice=slice(n, 2 * n),
         metadata={
             "construction": f"parallel_d{mask_degree}",
+            "width": total_wires,
+            "band_wires": b_wires,
+            "mask_degree": mask_degree,
+            "mask_count": mask_count,
+            "parallel_copies": n_copies,
+            "gate_count": len(gates),
+        },
+    )
+
+
+def obfuscate_interleaved_cover(
+    secret: Circuit,
+    n_copies: int = 4,
+    mask_degree: int = 3,
+    mask_count: int = 1,
+    interleave_mode: str = "unit_coupled",
+    coupling_per_unit: int = 2,
+    band_per_copy: int | None = None,
+    seed: int = 0,
+) -> ObfuscatedCircuit:
+    """Parallel cover work with explicit control over fire interleaving & cross-slot coupling.
+
+    Modes
+    -----
+    - `"whole_fire"`: emits each slot's entire fire contiguously (v0.1 baseline).
+    - `"unit_uncoupled"`: interleaves atomic MCT units round-robin across all `P` parallel
+      fires, but gives each slot its own disjoint helper sub-pool (blows up `k_win` while
+      leaving target backward dependency cones `k_cone` uncoupled).
+    - `"unit_coupled"`: interleaves atomic MCT units across all `P` parallel fires using ONE
+      shared dirty-helper pool AND injects `coupling_per_unit` cross-slot nonlinear Toffolis
+      writing into the shared helper pool between atomic units (100% functionality-preserving
+      because dirty helpers are restored by every Barenco Lemma 7.2 unit, while forcing
+      target backward dependency cones `k_cone` to entangle across slots).
+    """
+    if interleave_mode not in {"whole_fire", "unit_uncoupled", "unit_coupled"}:
+        raise ValueError(f"unknown interleave_mode: {interleave_mode}")
+    if n_copies < 1:
+        raise ValueError("n_copies must be >= 1")
+
+    rng = np.random.default_rng(seed)
+    n = secret.n_wires
+    n_gates = len(secret)
+
+    real_slot = int(rng.integers(0, n_copies))
+    circuits: list[Circuit] = []
+    for slot in range(n_copies):
+        if slot == real_slot:
+            circuits.append(secret)
+        else:
+            circuits.append(random_reversible_circuit(n, n_gates, seed=seed + 1009 * (slot + 1)))
+
+    min_helpers_per_slot = max(6, 2 * mask_degree)
+    if interleave_mode == "unit_uncoupled":
+        n_serving = max(n_copies * (mask_degree + 3), n)
+        n_growing = n_copies * min_helpers_per_slot
+    else:
+        n_serving = max(n_copies * (mask_degree + 3), n)
+        # Keep shared helper pool compact enough that parallel slots genuinely overlap on helpers
+        n_growing = max(min_helpers_per_slot + 4, 2 * mask_degree + 4)
+
+    if band_per_copy is not None:
+        target_band = n_copies * band_per_copy
+        if target_band > n_serving + n_growing:
+            n_serving = target_band - n_growing
+
+    b_wires = n_serving + n_growing
+    input_wires = list(range(0, n))
+    ans_wires = list(range(n, 2 * n))
+    slot_data = [list(range((2 + s) * n, (3 + s) * n)) for s in range(n_copies)]
+    band_start = (2 + n_copies) * n
+    total_wires = band_start + b_wires
+    all_band = list(range(band_start, total_wires))
+    serving = all_band[:n_serving]
+    growing = all_band[n_serving:]
+
+    if interleave_mode == "unit_uncoupled":
+        slot_helpers = [
+            growing[s * min_helpers_per_slot : (s + 1) * min_helpers_per_slot] for s in range(n_copies)
+        ]
+    else:
+        slot_helpers = [growing for _ in range(n_copies)]
+
+    gates: list[Gate] = []
+    gates.extend(_emit_band_seeding(input_wires, all_band, 2 * b_wires, rng))
+
+    slot_masks: list[dict[int, list[tuple[int, ...]]]] = []
+    for s in range(n_copies):
+        masks_s: dict[int, list[tuple[int, ...]]] = {}
+        for i in range(n):
+            gates.append(Gate(target=slot_data[s][i], c1=input_wires[i], p1=0))
+            mons = _sample_monomials(serving, mask_degree, mask_count, rng)
+            masks_s[i] = mons
+            for mon in mons:
+                ctrls = [(w, 0) for w in mon]
+                k_need = max(0, len(ctrls) - 2)
+                picked = [int(w) for w in rng.choice(slot_helpers[s], size=k_need, replace=False)] if k_need else []
+                gates.extend(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+        slot_masks.append(masks_s)
+
+    gates.extend(_emit_closing_scramble(input_wires, list(range(total_wires)), 2 * n, rng))
+
+    all_active_sources = [w for s in range(n_copies) for w in slot_data[s]] + serving + growing
+
+    for step in range(n_gates):
+        order = [int(x) for x in rng.permutation(n_copies)]
+        slot_units: dict[int, list[list[Gate]]] = {
+            s: _compile_masked_fire_units(circuits[s].gates[step], slot_data[s], slot_masks[s], slot_helpers[s], rng)
+            for s in order
+        }
+
+        if interleave_mode == "whole_fire":
+            for s in order:
+                for unit in slot_units[s]:
+                    gates.extend(unit)
+        else:
+            max_u = max(len(u) for u in slot_units.values())
+            for u_idx in range(max_u):
+                for s in order:
+                    if u_idx < len(slot_units[s]):
+                        gates.extend(slot_units[s][u_idx])
+                        if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
+                            for _ in range(coupling_per_unit):
+                                t_h = int(rng.choice(growing))
+                                while True:
+                                    c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
+                                    c1, c2 = int(c1), int(c2)
+                                    if c1 != t_h and c2 != t_h:
+                                        break
+                                gates.append(
+                                    Gate(
+                                        target=t_h,
+                                        c1=c1,
+                                        p1=int(rng.integers(0, 2)),
+                                        c2=c2,
+                                        p2=int(rng.integers(0, 2)),
+                                    )
+                                )
+
+    for i in range(n):
+        gates.append(Gate(target=ans_wires[i], c1=slot_data[real_slot][i], p1=0))
+        for mon in slot_masks[real_slot][i]:
+            ctrls = [(w, 0) for w in mon]
+            k_need = max(0, len(ctrls) - 2)
+            picked = [int(w) for w in rng.choice(slot_helpers[real_slot], size=k_need, replace=False)] if k_need else []
+            gates.extend(emit_mct_dirty(ans_wires[i], ctrls, picked))
+
+    non_answer = input_wires + [w for s in range(n_copies) for w in slot_data[s]] + all_band
+    gates.extend(_emit_closing_scramble(non_answer, list(range(total_wires)), 2 * len(non_answer), rng))
+
+    return ObfuscatedCircuit(
+        name=f"interleaved_{interleave_mode}_p{n_copies}_c{coupling_per_unit}_d{mask_degree}_w{total_wires}",
+        circuit=Circuit(n_wires=total_wires, gates=gates),
+        n_logical=n,
+        answer_slice=slice(n, 2 * n),
+        metadata={
+            "construction": f"interleaved_{interleave_mode}",
+            "interleave_mode": interleave_mode,
+            "coupling_per_unit": coupling_per_unit if interleave_mode == "unit_coupled" else 0,
             "width": total_wires,
             "band_wires": b_wires,
             "mask_degree": mask_degree,

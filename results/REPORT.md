@@ -1,7 +1,7 @@
 # Crypto Forge — Empirical Scaling Report
 
 **Hardware:** Apple M2 Pro (arm64), Python 3.12.16, NumPy 2.5.5, PySAT 1.9 (`CaDiCaL195`).
-**Runtime:** `uv run crypto-forge all` — **49.38 s** wall time, 100% deterministic seeds (`tests/test_forge.py`: 12/12 passing in `0.68 s`).
+**Verification:** `tests/` — **24/24 passing** in `3.34 s`, 100% deterministic seeds (Exp 1–3: `49.38 s`; Exp 4: `343.1 s` across 3 seeds × 11 configs × 2 attacks).
 
 ---
 
@@ -67,3 +67,41 @@ Median conflicts and wall time (3 seeds per `(n, scheme)`, secret depth $|C| = 3
 1. **Reversible circuits without unconstrained junk outputs have zero SAT hardness:** Both `raw` and `local_mix` ($W = n$) invert with **0 conflicts** across all $n = 6..14$ via deterministic backward unit propagation.
 2. **Honest-slice junk + nonlinear masking restores exponential CDCL conflict growth:** At $n = 14$, `mask_d3_k1` reaches `9,906` median conflicts (`0.58 s`), roughly $10\times$ higher than linear masking (`976` conflicts) and $> 5000\times$ slower than raw inversion.
 3. **Design constraint for parallel cover work:** Against CDCL SAT, `parallel_p2_d2` (`W = 90`, `7,290` conflicts) does not dramatically outperform `mask_d3_k1` (`W = 56`, `9,906` conflicts) at the same logical $n$, because unconstrained decoy outputs allow the solver to focus on the answer register's cone of influence. Parallel cover work only multiplies SAT hardness when cover slots are algebraically cross-coupled into the shared band / closing constraints rather than running as separable parallel lanes.
+
+---
+
+## Experiment 4: Active-Wire Local-Window & Dependency-Cone Cubic Attack (Testing "Security from Width")
+
+Global degree-3 tensor-power elimination scales as $O(W^9)$ (Experiment 2), making global cuts infeasible past $W \approx 48$. A realistic adversary, however, does not eliminate over all $W$ wires: they slide a local window $G[\text{start}:\text{end}]$ ($L = 44$ gates) across compiled fires (detected black-box by repeated writes to a target wire) and run degree-3 GF(2) elimination on either:
+- **Naive active-wire window (`window`):** all $k_{\text{win}}$ wires touched inside $G[\text{start}:\text{end}]$, or
+- **Backward dependency cone (`cone`):** for each repeatedly written target $t$ in $G[\text{start}:\text{end}]$, scan backwards and keep only the $k_{\text{cone}} \le k_{\text{win}}$ wires in $t$'s local dataflow cone.
+
+All runs use $n = 16$ logical inputs ($2^{16} = 65{,}536 \gg M(k_{\max}, 3) = 2{,}325$ at attacker budget $k_{\max} = 24$, preventing finite-domain saturation), $|C| = 36$ secret gates, and 3 deterministic seeds. Every recovered birth is re-verified on 256 independent validation inputs.
+
+### Experiment 4A: The Width Illusion (`mask_d3_k1`, $W \in \{64, 96, 128, 192, 256\}$)
+
+| Global Width $W$ | Global $M(W, 3)$ | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ | Local $M(k_{\text{cone}}, 3)$ | Monomial Reduction | **Cone Recovery** | **Cone Wall Time** |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| `64` | `43,745` | `26.7` / `35.4%` | `18.3` | `1,057` | `43.0×` | **`51.2%`** | `8.77 s` |
+| `96` | `147,537` | `31.0` / `0.0%` | `16.0` | `697` | `211.7×` | **`48.1%`** | `5.86 s` |
+| `128` | `349,633` | `33.3` / `0.0%` | `16.5` | `742` | `474.2×` | **`42.1%`** | `5.45 s` |
+| `192` | `1,179,809` | `33.7` / `0.0%` | `16.7` | `788` | `1,507.3×` | **`48.1%`** | `5.63 s` |
+| **`256`** | **`2,796,417`** | `34.3` / `0.0%` | **`16.7`** | **`788`** | **`3,572.7×`** | **`42.1%`** | **`4.87 s`** |
+
+### Experiment 4B: Parallel Cover Work ($P = 4$, deg-3 masks) — Interleaving vs. Cross-Slot Coupling
+
+| Construction | Width $W$ | Gates (Overhead) | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ (`p90`) | Cones $> k_{\max}$ | **Cone Recovery** | **Cone Wall Time** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `whole_fire` | `130` | `5,466` (`151.8×`) | `24.0` / `22.6%` | `18.5` (`19.7`) | `0.2%` | **`35.4%`** | `8.48 s` |
+| `unit_uncoupled` | `144` | `5,609` (`155.8×`) | `34.7` / `0.0%` | **`11.7`** (`12.3`) | `0.0%` | **`12.8%`** | **`2.00 s`** |
+| `unit_coupled_c1` | `130` | `6,033` (`167.6×`) | `36.5` / `0.0%` | `18.3` (`19.2`) | `1.5%` | `21.9%` | `11.65 s` |
+| `unit_coupled_c2` | `130` | `6,637` (`184.4×`) | `40.7` / `0.0%` | `19.8` (`20.3`) | `3.1%` | **`3.0%`** | `13.36 s` |
+| `unit_coupled_c4` | `130` | `7,794` (`216.5×`) | `45.8` / `0.0%` | `20.0` (`21.0`) | `4.4%` | `6.7%` | `14.51 s` |
+| `unit_coupled_c6` | `130` | `8,937` (`248.3×`) | `48.3` / `0.0%` | **`21.0`** (`22.0`) | `5.0%` | `7.4%` | `16.74 s` |
+
+![Active-Wire Local-Window & Dependency-Cone Scaling](fig4_local_window_vs_width.png)
+
+### Key Takeaways for Width-Based Obfuscation
+1. **The Width Paradox (Exp 4A):** Increasing global width $4\times$ ($W = 64 \to 256$) inflates global degree-3 monomials by $64\times$ ($43.7\text{k} \to 2.80\text{M}$, or $>2.6 \times 10^5\times$ more global bit-ops) and defeats naive sliding-window attacks ($35.4\% \to 0.0\%$), **yet makes the backward dependency-cone cubic attack $1.8\times$ *faster* (`8.77 s` $\to$ `4.87 s`) while still recovering `42.1–51.2%` of hidden births** ($3{,}573\times$ monomial reduction at $W = 256$). Wider random helper pools reduce accidental wire collisions between adjacent fires, isolating each fire's dependency cone at $k_{\text{cone}} \approx 16.5$ independent of $W$.
+2. **Uncoupled interleaving fools naive windows while *shrinking* dependency cones (Exp 4B):** Interleaving atomic MCT units across $P = 4$ disjoint-helper slots (`unit_uncoupled`) raises $k_{\text{win}}$ from `24.0` to `34.7` (driving naive window recovery to `0.0%`), but splits each slot's units across windows so $k_{\text{cone}}$ drops from `18.5` down to **`11.7`** — speeding up cone elimination $4.2\times$ (`8.48 s` $\to$ `2.00 s`, still `12.8%` recovery).
+3. **Shared-helper cross-slot coupling raises $k_{\text{cone}}$, but hits diminishing returns without dynamic mask rotation:** Sharing one dirty-helper pool across all $P = 4$ slots and injecting $c$ cross-slot nonlinear coupling gates per atomic unit (`unit_coupled_c1..c6`) pushes $k_{\text{cone}}$ back up (`11.7` $\to$ `21.0`), slows cone attacks $8.4\times$ (`2.00 s` $\to$ `16.74 s`), and cuts recovery from `35.4%` down to `3.0–7.4%`. However, even at `248×` gate overhead (`c = 6`), a ~`3–7%` recovery tail persists because static read-only serving masks and low-helper fire terms still appear in small cones. Closing that tail requires **dynamic mask rotation / wire migration** mid-compute — not just wider registers or more helper-pool mixing.

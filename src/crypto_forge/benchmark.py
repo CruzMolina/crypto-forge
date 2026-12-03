@@ -430,6 +430,97 @@ def run_exp4c_tail_closing(
     return rows
 
 
+def _eval_exp4d_task(task: tuple[int, str, int, int, int, int, int, int, int]) -> dict[str, Any]:
+    """Worker evaluating one `(seed, config, window_len)` full-coverage stress-test point."""
+    seed, label, n_wires, n_gates, n_copies, k_cnt, coup, refresh, win_len = task
+    secret = random_reversible_circuit(n_wires, n_gates, seed=seed)
+    obf = obfuscate_interleaved_cover(
+        secret,
+        n_copies=n_copies,
+        mask_degree=3,
+        mask_count=k_cnt,
+        interleave_mode="unit_coupled",
+        coupling_per_unit=coup,
+        mask_refresh_interval=refresh,
+        seed=seed + 900 + k_cnt * 10 + refresh,
+    )
+    verify_honest_slice_contract(secret, obf, seed=seed + 199)
+    # Full 100%-coverage non-overlapping scan (`stride=win_len`, `max_windows=None`):
+    # zero window-cap dilution even on 25,000-gate circuits.
+    rc = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=win_len,
+        stride=win_len,
+        max_windows=None,
+        mode="cone",
+        max_k=24,
+        seed=seed + 7000 + win_len,
+    )
+    return {
+        "seed": seed,
+        "label": label,
+        "window_len": win_len,
+        "parallel_copies": n_copies,
+        "mask_count": k_cnt,
+        "coupling_per_unit": coup,
+        "mask_refresh_interval": refresh,
+        "width": obf.circuit.n_wires,
+        "gates": len(obf.circuit),
+        "gate_overhead": round(len(obf.circuit) / len(secret), 2),
+        "windows_scanned": rc.windows_scanned,
+        "total_candidate_windows": rc.total_candidate_windows,
+        "circuit_coverage_frac": rc.circuit_coverage_frac,
+        "deeper_births": rc.deeper_births,
+        "cone_recovered_births": rc.recovered_births,
+        "cone_recovery_rate": round(rc.recovery_rate, 4),
+        "cone_median_max_k": rc.median_max_cone_k,
+        "cone_p90_k": rc.p90_k,
+        "cone_exceeded_frac": round(
+            rc.subsets_exceeded_budget / max(1, rc.subsets_within_budget + rc.subsets_exceeded_budget), 4
+        ),
+        "cone_sec": rc.elapsed_sec,
+    }
+
+
+def run_exp4d_full_coverage_stress(
+    n_wires: int = 16,
+    n_gates: int = 36,
+    seeds: tuple[int, ...] = (101, 202, 303, 404, 505, 606),
+    window_lens: tuple[int, ...] = (44, 96, 160),
+    max_workers: int = 6,
+) -> list[dict[str, Any]]:
+    """Experiment 4D: Uncapped 100%-coverage, multi-window-length stress test (6 seeds).
+
+    Eliminates both Confounder #1 (fixed `max_windows=60` / fixed `L=44` diluting scans on
+    longer interleaved circuits) and Confounder #2 (small-sample 31-birth denominator) by
+    scanning 100% of candidate windows (`max_windows=None`, `stride=L`) across `L in {44, 96, 160}`
+    and 6 seeds (~65+ deeper births), reporting exact raw `x / N` birth counts.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    configs = [
+        # (label, n_copies, mask_count, coupling, refresh)
+        ("unit_coupled_c2", 4, 1, 2, 0),
+        ("coupled_c2_k1_r6", 4, 1, 2, 6),
+        ("coupled_c2_k2_r0", 4, 2, 2, 0),
+        ("coupled_c2_k2_r6", 4, 2, 2, 6),
+    ]
+    tasks = [
+        (seed, label, n_wires, n_gates, n_copies, k_cnt, coup, refresh, win_len)
+        for seed in seeds
+        for (label, n_copies, k_cnt, coup, refresh) in configs
+        for win_len in window_lens
+    ]
+    if max_workers <= 1:
+        rows = [_eval_exp4d_task(t) for t in tasks]
+    else:
+        with ProcessPoolExecutor(max_workers=max_workers) as ex:
+            rows = list(ex.map(_eval_exp4d_task, tasks))
+    return rows
+
+
 def run_all_benchmarks(out_dir: Path, include_exp4: bool = True) -> dict[str, Any]:
     """Run the benchmark suite and persist JSON + CSV artifacts in `out_dir`.
 
@@ -438,7 +529,7 @@ def run_all_benchmarks(out_dir: Path, include_exp4: bool = True) -> dict[str, An
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.perf_counter()
-    total_stages = 5 if include_exp4 else 3
+    total_stages = 6 if include_exp4 else 3
 
     print(f"[1/{total_stages}] Running Experiment 1: Algebraic Exposure Phase Transition & Resynthesis...")
     exp1 = run_exp1_exposure_phase_transition()
@@ -476,12 +567,18 @@ def run_all_benchmarks(out_dir: Path, include_exp4: bool = True) -> dict[str, An
         exp4["tail_closing"] = exp4c
         print(f"      done ({len(exp4c)} tail-closing points)")
 
+        print(f"[6/{total_stages}] Running Experiment 4D: Uncapped 100%-Coverage Adaptive-Window Stress Test...")
+        exp4d = run_exp4d_full_coverage_stress()
+        exp4["full_coverage_stress"] = exp4d
+        print(f"      done ({len(exp4d)} full-coverage points)")
+
         payload["exp4_local_window"] = exp4
         csv_tables.extend(
             [
                 ("exp4a_width_illusion.csv", exp4["width_illusion"]),
                 ("exp4b_coupling_frontier.csv", exp4["coupling_frontier"]),
                 ("exp4c_tail_closing.csv", exp4c),
+                ("exp4d_full_coverage.csv", exp4d),
             ]
         )
 

@@ -1,4 +1,4 @@
-# Empirical Tests of Width-Based Reversible-Circuit Obfuscation: The Width Paradox, Dependency-Cone Slicing, and a Mask-Rotation Side-Channel
+# Empirical Tests of Width-Based Reversible-Circuit Obfuscation: The Width Paradox, Adaptive Dependency-Cone Slicing, and Why Median Expansion Is a Mirage
 
 > **Draft only — local working copy (not posted).**
 
@@ -6,55 +6,56 @@
 
 Recent discussion around non-lattice reversible-circuit obfuscation (Canetti–Chamon–Mucciolo–Ruckenstein Local Mixing, and Vitalik's width-based / "bigkey" + parallel-cover-work intuition) asks whether scaling global circuit width $W$ and nonlinear mask degree $r$ pushes algebraic tensor-power attacks past practical compute budgets ($O(\binom{W}{d}^3) = O(W^{3d})$).
 
-To test these claims quantitatively instead of hand-waving, we built an open-source, deterministic Python/NumPy/PySAT harness (`crypto-forge`) implementing 4 reversible obfuscators (all verified on the honest slice $\mathcal{G}(x, 0^{W-n})|_{\text{ans}} = C(x)$) and 5 automated attacks:
+To test these intuitions quantitatively, we built an open-source, deterministic Python/NumPy/PySAT harness (`crypto-forge`) implementing 4 reversible obfuscators (all verified on the honest slice $\mathcal{G}(x, 0^{W-n})|_{\text{ans}} = C(x)$) and 5 automated attacks:
 1. Direct + degree-1 $\mathbb{F}_2$ affine cut census,
 2. Global degree-2 / degree-3 tensor-power $\mathbb{F}_2$ Gaussian elimination,
 3. Sliding-window commutation cancellation & peephole resynthesis,
 4. CDCL SAT (`CaDiCaL195`) honest-slice preimage inversion, and
-5. **Active-wire local-window & backward dependency-cone cubic $\mathbb{F}_2$ elimination.**
+5. **Black-box active-wire local-window & backward dependency-cone cubic $\mathbb{F}_2$ elimination.**
 
 ---
 
 ## Four Empirical Findings
 
 ### 1. Global tensor-power scaling favors degree 3 × width — *if* the attacker must solve globally
-- On $n = 14$ logical wires ($|C| = 44$, 3 seeds, finite-domain saturation prevented via $M(W, 2) \ll 2^{14}$), exposure exhibits a clean phase transition: degree-1 masking is broken by affine census (`89.7%`); degree-2 masking ($K = 1$ or $K = 2$) is broken by degree-2 tensor elimination (`65.2–72.4%`); degree-3 cubic masking with 4-sweep balanced band warmup hits **`0.0%` direct / `0.0%` affine / `0.0%` degree-2 / `0.0%` post-resynthesis**.
+- On $n = 14$ logical wires ($|C| = 44$, 3 seeds, finite-domain saturation prevented via $M(W, 2) \ll 2^{14}$), exposure exhibits a sharp phase transition: degree-1 masking is broken by affine census (`89.7%`); degree-2 masking ($K = 1$ or $K = 2$) is broken by degree-2 tensor elimination (`65.2–72.4%`); degree-3 cubic masking with 4-sweep balanced band warmup hits **`0.0%` direct / `0.0%` affine / `0.0%` degree-2 / `0.0%` post-resynthesis**.
 - Globally, cubic Gaussian elimination scales as $M(W, 3)^3 / 3$ (measured $W^{7.04}$ on M2 Pro up to $W = 32$, asymptotic $W^9$), crossing $2^{80}$ bit-ops at **$W = 974$** wires and $2^{128}$ bit-ops at **$W = 39{,}239$** wires (vs. $4.49 \times 10^6$ wires for degree 2).
 
 ### 2. The Width Paradox: global width $W$ alone does NOT stop local dependency-cone cubic attacks
-A realistic adversary does not run cubic elimination over all $W$ wires. Using only the published gate list $\mathcal{G}$ (100% black-box), our Attack 5 scans sliding windows $G[\text{start}:\text{end}]$ ($L = 44$ gates) with repeated target writes, extracts backward dataflow dependency cones `cone(t)` of size $k_{\text{cone}} \le k_{\text{win}}$, and runs degree-3 $\mathbb{F}_2$ elimination inside budget $k_{\max} = 24$ (on $n = 16$, $2^{16} = 65{,}536 \gg M(24, 3) = 2{,}325$, re-verified on 256 independent validation inputs):
+A realistic adversary does not run cubic elimination over all $W$ wires. Using only the published gate list $\mathcal{G}$ (100% black-box), Attack 5 scans sliding windows $G[\text{start}:\text{end}]$ with repeated target writes, extracts backward dataflow dependency cones `cone(t)` of size $k_{\text{cone}} \le k_{\text{win}}$, and runs degree-3 $\mathbb{F}_2$ elimination inside budget $k_{\max} = 24$ (on $n = 16$, $2^{16} = 65{,}536 \gg M(24, 3) = 2{,}325$, re-verified on 256 independent validation inputs):
 
-| Global Width $W$ (`mask_d3_k1`) | Global $M(W, 3)$ | Naive $k_{\text{win}}$ (Rec) | Cone $k_{\text{cone}}$ | Monomial Reduction | **Cone Recovery** | **Wall Time** |
+| Global Width $W$ (`mask_d3_k1`) | Global $M(W, 3)$ | Naive $k_{\text{win}}$ (Rec) | Cone $k_{\text{cone}}$ | Monomial Reduction | **Cone Recovery (`x/31`)** | **Wall Time** |
 |---:|---:|---:|---:|---:|---:|---:|
-| `64` | `43,745` | `26.7` (`35.4%`) | `18.3` | `43×` | **`51.2%`** | `8.77 s` |
-| `128` | `349,633` | `33.3` (`0.0%`) | `16.5` | `474×` | **`42.1%`** | `5.45 s` |
-| **`256`** | **`2,796,417`** | `34.3` (`0.0%`) | **`16.7`** | **`3,573×`** | **`42.1%`** | **`4.87 s`** |
+| `64` | `43,745` | `26.7` (`35.4%`) | `18.3` | `43×` | **`16/31` (`51.6%`)** | `8.77 s` |
+| `128` | `349,633` | `33.3` (`0.0%`) | `16.5` | `474×` | **`13/31` (`41.9%`)** | `5.45 s` |
+| **`256`** | **`2,796,417`** | `34.3` (`0.0%`) | **`16.7`** | **`3,573×`** | **`13/31` (`41.9%`)** | **`4.87 s`** |
 
 Widening the circuit $4\times$ inflates global cubic work by $>2.6 \times 10^5\times$, **yet makes the local dependency-cone attack $1.8\times$ *faster*** because wider random helper pools reduce accidental inter-fire collisions, isolating each fire's dependency cone at $k_{\text{cone}} \approx 16.5$ independent of $W$.
 
-### 3. Parallel cover work only stops cone slicing when slots are algebraically cross-coupled on shared helpers
-Interleaving $P = 4$ parallel degree-3 masked circuits at the atomic-unit level with **disjoint** helper pools (`unit_uncoupled`) fools naive windows (`0.0%`) while **shrinking** $k_{\text{cone}}$ from `18.5` down to **`11.7`** (`2.00 s`, `12.8%` recovery — $4.2\times$ faster to attack than un-interleaved `whole_fire`).
+### 3. Uncoupled parallel interleaving fools naive windows while *shrinking* dependency cones
+Interleaving $P = 4$ parallel degree-3 masked circuits at the atomic-unit level on **disjoint** helper pools (`unit_uncoupled`, `5,609` gates) blows up naive window width (`k_win = 24.0 → 34.7`, driving naive window recovery to `0/31`) while **shrinking** `k_cone` from `18.5` down to **`11.7`**, speeding up cone elimination **`4.2×`** (`8.48 s → 2.00 s`, `4/31` recovery).
 
-By contrast, sharing ONE compact dirty-helper pool across all $P = 4$ slots and injecting `c = 2` cross-slot nonlinear Toffoli gates into the shared helper pool between atomic units (`unit_coupled_c2`, 100% functionality-preserving since Barenco Lemma 7.2 restores dirty helpers) entangles backward cones across slots: $k_{\text{cone}}$ rises from `11.7` to `19.8` (`21.0` at `c = 6`) and recovery drops `10×` from `35.4%` to **`3.0%`** at `184×` gate overhead.
+### 4. Uncapped adaptive-window full scanning breaks EVERY random-coupled defense via the small-cone tail
+Sharing one dirty-helper pool across $P = 4$ slots with `c = 2` cross-slot nonlinear Toffolis per unit (`unit_coupled_c2`), doubling to $K = 2$ cubic masks, and adding two-phase cross-slot shuffled mask rotation (`r = 6`) **appeared** to suppress cone recovery to `0/31–1/31` under a fixed capped scan (`max_windows = 60, L = 44`).
 
-### 4. Dynamic mask rotation is a side-channel trap at $K = 1$, and only reaches `0.0%` at $K = 2$ with shuffled separation (`684×` overhead)
+That turned out to be a **benchmarking mirage** caused by window-cap dilution (`max_windows = 60` scanned only `10.7%` of a 24.6k-gate circuit) and a window too short to span an interleaved fire. Removing the cap (**`max_windows = None`, `95.4–99.8%` full-circuit coverage across 6 seeds, $N = 54$ deeper births**) and sweeping $L \in \{44, 96, 160\}$ breaks **every single construction tested** at the Goldilocks window $L = 96$:
 
-| Construction ($P$, $K$, Rotation `r`) | Gates (Overhead) | Cone $k_{\text{cone}}$ | **Cone Recovery** |
-|---|---:|---:|---:|
-| `unit_coupled_c2` ($P=4, K=1$, static) | `6,637` (`184×`) | `19.8` | **`3.0%`** |
-| `coupled_c2_k1_r6` ($P=4, K=1$, `r=6` two-phase shuffled) | `10,458` (`291×`) | **`17.5`** | **`16.5%`** *(5.5× worse!)* |
-| `d3_k2_p1` ($P=1, K=2$, static, no cover) | `3,984` (`111×`) | `20.0` | **`38.4%`** |
-| `coupled_c2_k2_r0` ($P=4, K=2$, static) | `16,948` (`471×`) | `20.3` | **`3.7%`** |
-| **`coupled_c2_k2_r6`** ($P=4, K=2$, `r=6` two-phase shuffled) | `24,638` (`684×`) | `18.2` | **`0.0%`** |
+| Construction (`P=4`, `c=2`) | Gates (Overhead) | $L = 44$ (`x/54`) | **$L = 96$ (`x/54`, seeds broken)** | Cones $> k_{\max}$ at $L = 96$ | $L = 96$ Time | $L = 160$ (`x/54`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `unit_coupled_c2` ($K=1$, static) | `6,637` (`184×`) | `14/54` (`25.9%`) | **`18/54` (`33.3%`, 6/6)** | `77.5%` (med `k=38.2`) | **`8.9 s`** | `0/54` (`0.0%`) |
+| `coupled_c2_k1_r6` ($K=1$, `r=6` rot) | `10,458` (`291×`) | **`15/54` (`27.8%`)** | **`14/54` (`25.9%`, 6/6)** | **`65.3%`** (med `k=35.8`) | `27.8 s` | `0/54` (`0.0%`) |
+| `coupled_c2_k2_r0` ($K=2$, static) | `16,948` (`471×`) | `3/54` (`5.6%`) | **`13/54` (`24.1%`, 5/6)** | `82.4%` (med `k=37.8`) | **`22.1 s`** | `0/54` (`0.0%`) |
+| `coupled_c2_k2_r6` ($K=2$, `r=6` rot) | `24,638` (`684×`) | `2/54` (`3.7%`) | **`9/54` (`16.7%`, 6/6)** | **`70.2%`** (med `k=36.0`) | `56.6 s` | `1/54` (`1.9%`) |
 
-- **Why $K = 1$ rotation backfires:** Even when all new-mask units and old-mask units are shuffled across all $P \cdot n = 64$ wires in two separate phases with `c = 2` coupling, any single `w ^= prod(m_old)` refresh unit touches only `{w, m_old, 1 helper}` (5 wires), handing the cone slicer `w`'s complete cubic mask in one compact gadget (`16.5%` recovery; unshuffled per-wire rotation is even worse at `27.9%`).
-- **Why $K = 2$ shuffled two-phase rotation hits `0.0%`:** With two independent cubic masks per wire, shuffling all `128` refresh units per phase separates `m_1` and `m_2` of the same wire across $\sim 1{,}000$ gates, so a 44-gate local cone rarely sees both masks at once — closing recovery to `0.0%` across all 3 seeds, at `684×` gate overhead.
+**Two core mechanisms:**
+1. **Median cone expansion is not security — worst-case *minimum* cone expansion is security.** At $L = 96$, `65–82%` of cones exceed $k_{\max} = 24$ (which actually makes the attack **3.5–4× faster** than $L = 44$ because oversized cones are skipped in microseconds!), yet the remaining `18–35%` tail of smaller cones breaks `17–33%` of hidden births across `5/6–6/6` seeds — even at `684×` gate overhead.
+2. **Per-wire mask rotation degrades cone expansion:** Even when shuffled across slots in two phases, isolated `w ^= prod(m)` refresh gadgets touch only 5 wires, shrinking median `k_cone` (`19.2 → 17.2` at $L=44$) and reducing the fraction of oversized cones at $L = 96$ (`77.5% → 65.3%` for $K=1$; `82.4% → 70.2%` for $K=2$).
 
 ---
 
-## Honest Scope & Limitations
-1. **Exposure census vs. full blind deobfuscation:** Window and cone extraction are 100% black-box, while the recovery rate tests whether known deeper births of $C$ lie in the cubic span of those black-box cones (matching Local Mixing §1.3). Positive recovery proves a concrete local algebraic leak; `0.0%` recovery at `coupled_c2_k2_r6` does **not** prove iO security against larger windows, degree-4 elimination, or global structural/SAT attacks.
-2. **Small-$n$ regime:** Tested at $n \in \{14, 16\}$, $|C| \in \{36, 44\}$, 3 deterministic seeds.
-3. **Open question for width-based constructions:** Can mask refreshes be algebraically fused across many wires inside a wide reversible mixing layer so `0.0%` local-cone exposure is achieved without paying `~684×` gate blowup?
+## Construction Takeaway & Honest Scope
 
-*(Full reproducible code, CSVs, and 4 figures in `crypto-forge` — link to be inserted upon publication.)*
+- **What this implies for bigkey / width-based obfuscators:** Probabilistic/random helper coupling leaves a fatal lower tail of small dependency cones that an adaptive-$L$ attacker exploits cheaply. Stopping local dependency-cone slicing requires **deterministic worst-case cone expansion** (e.g., an expander-graph mixing schedule guaranteeing that *every* window's minimum backward cone exceeds the algebraic budget) with any mask refreshes fused inside wide mixing layers rather than emitted as per-wire gadgets.
+- **Threat-model caveat:** Window selection and backward cone slicing are 100% black-box (using only the published gate list $\mathcal{G}$), while the recovery metric tests whether known deeper births of $C$ lie in the cubic $\mathbb{F}_2$-span of those cones (following Local Mixing §1.3's exposure census). Positive recovery is a concrete local algebraic distinguisher / leak (`< 2^-256` false-positive rate via 256 independent validation inputs), rather than full blind circuit reconstruction. Tested at $n \in \{14, 16\}$, $|C| \in \{36, 44\}$.
+
+*(Full reproducible code, deterministic seeds, CSVs, and 4 figures in `crypto-forge` — link to be inserted upon publication.)*

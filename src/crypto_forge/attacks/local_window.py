@@ -181,6 +181,8 @@ class LocalWindowResult:
     deeper_births: int
     recovered_births: int
     windows_scanned: int
+    total_candidate_windows: int
+    circuit_coverage_frac: float
     subsets_tested: int
     subsets_within_budget: int
     subsets_exceeded_budget: int
@@ -203,12 +205,12 @@ def _select_candidate_windows(
     window_len: int,
     stride: int,
     min_repeat_writes: int = 3,
-    max_windows: int = 80,
-) -> list[tuple[int, int]]:
+    max_windows: int | None = 80,
+) -> tuple[list[tuple[int, int]], int]:
     """Black-box scan selecting windows with repeated target writes (compiled fire signature).
 
     Skips uniform random band-seeding and closing-scramble regions without needing any secret
-    knowledge of circuit layout.
+    knowledge of circuit layout. Pass `max_windows=None` to scan 100% of candidate windows.
     """
     m = len(circuit)
     eff_win = min(window_len, m)
@@ -223,10 +225,25 @@ def _select_candidate_windows(
     if not candidates:
         candidates = [(s, min(m, s + eff_win)) for s in range(0, max(1, m - eff_win + 1), step)]
 
-    if len(candidates) > max_windows:
+    total_candidates = len(candidates)
+    if max_windows is not None and len(candidates) > max_windows:
         idxs = np.linspace(0, len(candidates) - 1, max_windows, dtype=int)
         candidates = [candidates[int(i)] for i in sorted(set(idxs.tolist()))]
-    return candidates
+    return candidates, total_candidates
+
+
+def _window_coverage_frac(windows: list[tuple[int, int]], circuit_len: int) -> float:
+    """Exact fraction of gate positions `[0, circuit_len)` covered by the union of `windows`."""
+    if circuit_len <= 0 or not windows:
+        return 0.0
+    merged: list[tuple[int, int]] = []
+    for s, e in sorted(windows):
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    covered = sum(e - s for s, e in merged)
+    return min(1.0, covered / circuit_len)
 
 
 def run_local_window_attack(
@@ -235,7 +252,7 @@ def run_local_window_attack(
     degree: int = 3,
     window_len: int = 44,
     stride: int | None = None,
-    max_windows: int = 80,
+    max_windows: int | None = 80,
     mode: WindowMode = "window",
     max_k: int = 24,
     seed: int = 2026,
@@ -273,13 +290,14 @@ def run_local_window_attack(
     eff_win = min(window_len, m)
     eff_stride = stride if stride is not None else max(1, eff_win // 2)
 
-    windows = _select_candidate_windows(
+    windows, total_candidates = _select_candidate_windows(
         obf.circuit,
         window_len=eff_win,
         stride=eff_stride,
         min_repeat_writes=3,
         max_windows=max_windows,
     )
+    coverage_frac = _window_coverage_frac(windows, m)
     cut_set = sorted({pos for s, e in windows for pos in (s, e) if 0 < pos <= m})
     snaps_tr = dict(obf.circuit.trace_cuts(x_tr, cut_set))
     snaps_va = dict(obf.circuit.trace_cuts(x_va, cut_set))
@@ -367,6 +385,8 @@ def run_local_window_attack(
         deeper_births=n_deeper,
         recovered_births=int(np.sum(exposed)),
         windows_scanned=len(windows),
+        total_candidate_windows=total_candidates,
+        circuit_coverage_frac=round(coverage_frac, 4),
         subsets_tested=subsets_tested,
         subsets_within_budget=within_budget,
         subsets_exceeded_budget=exceeded_budget,

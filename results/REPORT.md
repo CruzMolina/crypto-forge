@@ -1,7 +1,7 @@
 # Crypto Forge — Empirical Scaling Report
 
 **Hardware:** Apple M2 Pro (arm64), Python 3.12.16, NumPy 2.5.5, PySAT 1.9 (`CaDiCaL195`).
-**Verification:** `tests/` — **28/28 passing** in `~3.5 s`, 100% deterministic seeds (Exp 1–3: `49.4 s`; Exp 4A–B: `343.1 s`; Exp 4C: `163.0 s`).
+**Verification:** `tests/` — **29/29 passing** in `~3.5 s`, 100% deterministic seeds (Exp 1–3: `49.4 s`; Exp 4A–B: `343.1 s`; Exp 4C: `163.0 s`; Exp 4D 6-worker parallel: `449.9 s`).
 
 ---
 
@@ -78,44 +78,64 @@ Global degree-3 tensor-power elimination scales as $O(W^9)$ (Experiment 2), maki
 
 All runs use $n = 16$ logical inputs ($2^{16} = 65{,}536 \gg M(k_{\max}, 3) = 2{,}325$ at attacker budget $k_{\max} = 24$, preventing finite-domain saturation), $|C| = 36$ secret gates, and 3 deterministic seeds. Every recovered birth is re-verified on 256 independent validation inputs.
 
-### Experiment 4A: The Width Illusion (`mask_d3_k1`, $W \in \{64, 96, 128, 192, 256\}$)
+### Experiment 4A: The Width Illusion (`mask_d3_k1`, $W \in \{64, 96, 128, 192, 256\}$, 3 seeds, $N = 31$ births)
 
-| Global Width $W$ | Global $M(W, 3)$ | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ | Local $M(k_{\text{cone}}, 3)$ | Monomial Reduction | **Cone Recovery** | **Cone Wall Time** |
+| Global Width $W$ | Global $M(W, 3)$ | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ | Local $M(k_{\text{cone}}, 3)$ | Monomial Reduction | **Cone Recovery (`x/N`)** | **Cone Wall Time** |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| `64` | `43,745` | `26.7` / `35.4%` | `18.3` | `1,057` | `43.0×` | **`51.2%`** | `8.77 s` |
-| `96` | `147,537` | `31.0` / `0.0%` | `16.0` | `697` | `211.7×` | **`48.1%`** | `5.86 s` |
-| `128` | `349,633` | `33.3` / `0.0%` | `16.5` | `742` | `474.2×` | **`42.1%`** | `5.45 s` |
-| `192` | `1,179,809` | `33.7` / `0.0%` | `16.7` | `788` | `1,507.3×` | **`48.1%`** | `5.63 s` |
-| **`256`** | **`2,796,417`** | `34.3` / `0.0%` | **`16.7`** | **`788`** | **`3,572.7×`** | **`42.1%`** | **`4.87 s`** |
+| `64` | `43,745` | `26.7` / `35.4%` | `18.3` | `1,057` | `43.0×` | **`16/31` (`51.6%`)** | `8.77 s` |
+| `96` | `147,537` | `31.0` / `0.0%` | `16.0` | `697` | `211.7×` | **`15/31` (`48.4%`)** | `5.86 s` |
+| `128` | `349,633` | `33.3` / `0.0%` | `16.5` | `742` | `474.2×` | **`13/31` (`41.9%`)** | `5.45 s` |
+| `192` | `1,179,809` | `33.7` / `0.0%` | `16.7` | `788` | `1,507.3×` | **`15/31` (`48.4%`)** | `5.63 s` |
+| **`256`** | **`2,796,417`** | `34.3` / `0.0%` | **`16.7`** | **`788`** | **`3,572.7×`** | **`13/31` (`41.9%`)** | **`4.87 s`** |
 
-### Experiment 4B: Parallel Cover Work ($P = 4$, deg-3 masks) — Interleaving vs. Cross-Slot Coupling
+### Experiment 4B & 4C: Fixed-Budget Scan (`max_windows = 60`, $L = 44$, 3 seeds, $N = 31$ births) — *and Why Fixed Caps Mislead*
 
-| Construction | Width $W$ | Gates (Overhead) | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ (`p90`) | Cones $> k_{\max}$ | **Cone Recovery** | **Cone Wall Time** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `whole_fire` | `130` | `5,466` (`151.8×`) | `24.0` / `22.6%` | `18.5` (`19.7`) | `0.2%` | **`35.4%`** | `8.48 s` |
-| `unit_uncoupled` | `144` | `5,609` (`155.8×`) | `34.7` / `0.0%` | **`11.7`** (`12.3`) | `0.0%` | **`12.8%`** | **`2.00 s`** |
-| `unit_coupled_c1` | `130` | `6,033` (`167.6×`) | `36.5` / `0.0%` | `18.3` (`19.2`) | `1.5%` | `21.9%` | `11.65 s` |
-| `unit_coupled_c2` | `130` | `6,637` (`184.4×`) | `40.7` / `0.0%` | `19.8` (`20.3`) | `3.1%` | **`3.0%`** | `13.36 s` |
-| `unit_coupled_c4` | `130` | `7,794` (`216.5×`) | `45.8` / `0.0%` | `20.0` (`21.0`) | `4.4%` | `6.7%` | `14.51 s` |
-| `unit_coupled_c6` | `130` | `8,937` (`248.3×`) | `48.3` / `0.0%` | **`21.0`** (`22.0`) | `5.0%` | `7.4%` | `16.74 s` |
-
-### Experiment 4C: Closing the Tail? Two-Phase Interleaved Mask Rotation vs. $K = 2$ Multi-Mask (`3 seeds`, $n = 16$, $k_{\max} = 24$)
-
-| Construction | $P$ | $K$ | Rotation `r` | Width $W$ | Gates (Overhead) | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ (`p90`) | **Cone Recovery** | **Cone Wall Time** |
+| Construction | $P$ | $K$ | Rot `r` | Width $W$ | Gates (Overhead) | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ (`p90`) | **Cone Rec (`x/N`, capped)** | Wall Time |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `unit_coupled_c2` *(4B ref)* | 4 | 1 | `0` (static) | `130` | `6,637` (`184.4×`) | `40.7` / `0.0%` | `19.8` (`20.3`) | **`3.0%`** | `13.36 s` |
-| `coupled_c2_k1_r6` | 4 | 1 | `6` | `130` | `10,458` (`290.5×`) | `44.0` / `0.0%` | **`17.5`** (`19.7`) | **`16.5%`** | `9.44 s` |
-| `d3_k2_p1` | 1 | 2 | `0` (static) | `68` | `3,984` (`110.7×`) | `24.7` / `36.0%` | `20.0` (`22.3`) | **`38.4%`** | `11.08 s` |
-| `coupled_c2_k2_r0` | 4 | 2 | `0` (static) | `130` | `16,948` (`470.8×`) | `36.8` / `0.0%` | `20.3` (`22.3`) | **`3.7%`** | `14.86 s` |
-| `coupled_c2_k2_r6` | 4 | 2 | `6` | `130` | `24,638` (`684.4×`) | `39.8` / `0.0%` | `18.2` (`20.3`) | **`0.0%`** | `11.21 s` |
+| `whole_fire` | 4 | 1 | `0` | `130` | `5,466` (`151.8×`) | `24.0` / `22.6%` | `18.5` (`19.7`) | **`11/31` (`35.5%`)** | `8.48 s` |
+| `unit_uncoupled` | 4 | 1 | `0` | `144` | `5,609` (`155.8×`) | `34.7` / `0.0%` | **`11.7`** (`12.3`) | **`4/31` (`12.9%`)** | **`2.00 s`** |
+| `unit_coupled_c1` | 4 | 1 | `0` | `130` | `6,033` (`167.6×`) | `36.5` / `0.0%` | `18.3` (`19.2`) | `7/31` (`22.6%`) | `11.65 s` |
+| `unit_coupled_c2` | 4 | 1 | `0` | `130` | `6,637` (`184.4×`) | `40.7` / `0.0%` | `19.8` (`20.3`) | `1/31` (`3.2%`)* | `13.36 s` |
+| `unit_coupled_c4` | 4 | 1 | `0` | `130` | `7,794` (`216.5×`) | `45.8` / `0.0%` | `20.0` (`21.0`) | `2/31` (`6.5%`)* | `14.51 s` |
+| `unit_coupled_c6` | 4 | 1 | `0` | `130` | `8,937` (`248.3×`) | `48.3` / `0.0%` | `21.0` (`22.0`) | `2/31` (`6.5%`)* | `16.74 s` |
+| `d3_k2_p1` | 1 | 2 | `0` | `68` | `3,984` (`110.7×`) | `24.7` / `36.0%` | `20.0` (`22.3`) | **`12/31` (`38.7%`)** | `11.08 s` |
+| `coupled_c2_k1_r6` | 4 | 1 | `6` | `130` | `10,458` (`290.5×`) | `44.0` / `0.0%` | **`17.5`** (`19.7`) | **`5/31` (`16.1%`)** | `9.44 s` |
+| `coupled_c2_k2_r0` | 4 | 2 | `0` | `130` | `16,948` (`470.8×`) | `36.8` / `0.0%` | `20.3` (`22.3`) | `1/31` (`3.2%`)* | `14.86 s` |
+| `coupled_c2_k2_r6` | 4 | 2 | `6` | `130` | `24,638` (`684.4×`) | `39.8` / `0.0%` | `18.2` (`20.3`) | `0/31` (`0.0%`)* | `11.21 s` |
+
+*\*Critical methodological warning:* Under fixed `max_windows = 60` and fixed `L = 44`, longer circuits are scanned much more sparsely (`~40%` of `unit_coupled_c2`, only `~10.7%` of `coupled_c2_k2_r6`), and `0/31` vs `1/31` is a 1-birth difference. **Experiment 4D removes both confounders.**
+
+### Experiment 4D: Uncapped 100%-Coverage & Adaptive-Window Stress Test (`max_windows = None`, `stride = L`, 6 seeds, $N = 54$ births, $k_{\max} = 24$)
+
+| Construction (Overhead) | Window $L$ | Windows Scanned | Circuit Coverage | Cone $k_{\text{cone}}$ (`p90`) | Cones $> k_{\max}$ | **Cone Recovery (`x/54`)** | Seeds Broken | Wall Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `unit_coupled_c2` (`184×`) | `44` | `143.7` | `95.4%` | `19.2` (`21.5`) | `4.0%` | **`14/54` (`25.9%`)** | `6/6` | `31.66 s` |
+| `unit_coupled_c2` (`184×`) | **`96`** | `68.5` | `99.3%` | `38.2` (`41.3`) | `77.5%` | **`18/54` (`33.3%`)** | **`6/6`** | **`8.93 s`** |
+| `unit_coupled_c2` (`184×`) | `160` | `41.0` | `99.0%` | `55.2` (`59.0`) | `95.7%` | `0/54` (`0.0%`) | `0/6` | `0.71 s` |
+| `coupled_c2_k1_r6` (`291×`) | `44` | `231.3` | `97.4%` | **`17.2`** (`19.8`) | `2.5%` | **`15/54` (`27.8%`)** | **`6/6`** | `37.79 s` |
+| `coupled_c2_k1_r6` (`291×`) | **`96`** | `108.0` | `99.2%` | `35.8` (`39.8`) | **`65.3%`** | **`14/54` (`25.9%`)** | **`6/6`** | `27.78 s` |
+| `coupled_c2_k1_r6` (`291×`) | `160` | `65.0` | `99.5%` | `55.5` (`59.4`) | `97.2%` | `0/54` (`0.0%`) | `0/6` | `0.69 s` |
+| `coupled_c2_k2_r0` (`471×`) | `44` | `379.3` | `98.5%` | `20.0` (`22.0`) | `4.1%` | `3/54` (`5.6%`) | `2/6` | `92.13 s` |
+| `coupled_c2_k2_r0` (`471×`) | **`96`** | `176.2` | `99.8%` | `37.8` (`40.2`) | `82.4%` | **`13/54` (`24.1%`)** | **`5/6`** | **`22.05 s`** |
+| `coupled_c2_k2_r0` (`471×`) | `160` | `105.5` | `99.6%` | `53.4` (`55.8`) | `95.7%` | `0/54` (`0.0%`) | `0/6` | `1.93 s` |
+| `coupled_c2_k2_r6` (`684×`) | `44` | `554.0` | `98.8%` | `18.2` (`20.8`) | `2.8%` | `2/54` (`3.7%`) | `2/6` | `106.72 s` |
+| `coupled_c2_k2_r6` (`684×`) | **`96`** | `256.3` | `99.8%` | `36.0` (`38.8`) | **`70.2%`** | **`9/54` (`16.7%`)** | **`6/6`** | `56.62 s` |
+| `coupled_c2_k2_r6` (`684×`) | `160` | `153.7` | `99.7%` | `52.7` (`56.3`) | `97.0%` | `1/54` (`1.9%`) | `1/6` | `2.18 s` |
 
 ![Active-Wire Local-Window & Dependency-Cone Scaling](fig4_local_window_vs_width.png)
 
 ### Key Takeaways for Width-Based Obfuscation
-1. **The Width Paradox (Exp 4A):** Increasing global width $4\times$ ($W = 64 \to 256$) inflates global degree-3 monomials by $64\times$ ($43.7\text{k} \to 2.80\text{M}$, or $>2.6 \times 10^5\times$ more global bit-ops) and defeats naive sliding-window attacks ($35.4\% \to 0.0\%$), **yet makes the backward dependency-cone cubic attack $1.8\times$ *faster* (`8.77 s` $\to$ `4.87 s`) while still recovering `42.1–51.2%` of hidden births** ($3{,}573\times$ monomial reduction at $W = 256$). Wider random helper pools reduce accidental wire collisions between adjacent fires, isolating each fire's dependency cone at $k_{\text{cone}} \approx 16.5$ independent of $W$.
-2. **Uncoupled interleaving fools naive windows while *shrinking* dependency cones (Exp 4B):** Interleaving atomic MCT units across $P = 4$ disjoint-helper slots (`unit_uncoupled`) raises $k_{\text{win}}$ from `24.0` to `34.7` (driving naive window recovery to `0.0%`), but splits each slot's units across windows so $k_{\text{cone}}$ drops from `18.5` down to **`11.7`** — speeding up cone elimination $4.2\times$ (`8.48 s` $\to$ `2.00 s`, still `12.8%` recovery).
-3. **Shared-helper cross-slot coupling cuts recovery ~10×, and beats static $K = 2$ masks on cost (Exp 4B & 4C):** Sharing one dirty-helper pool across $P = 4$ slots plus `c = 2` cross-slot nonlinear coupling gates per unit (`unit_coupled_c2`) raises $k_{\text{cone}}$ from `11.7` to `19.8–21.0`, slows cone attacks $6.7–8.4\times$, and slashes recovery from `35.4%` down to **`3.0%`** at `184×` gate overhead. Static $K = 2$ without rotation (`coupled_c2_k2_r0`, `471×` overhead) achieves `3.7%` (no better than `K = 1` at $2.5\times$ the gates), and isolated `d3_k2_p1` is still `38.4%` exposed.
-4. **The Mask-Rotation Trap at $K = 1$ vs. Shuffled Multi-Mask Separation at $K = 2$ (Exp 4C):** Even with **two-phase cross-slot shuffled rotation** (applying all new masks in random cross-slot order with `c = 2` coupling gates, then removing all old masks in random cross-slot order), rotating a **single** mask (`coupled_c2_k1_r6`, `291×` overhead) **backfires $5.5\times$** (`3.0%` $\to$ **`16.5%`**, shrinking $k_{\text{cone}}$ from `19.8` to `17.5`; unshuffled per-wire rotation is even worse at `27.9%` / $9.3\times$). Why: each isolated `w ^= prod(m_old)` refresh unit touches only `{w, m_old, 1 helper}` (5 wires), handing the cone slicer `w`'s complete mask in one compact gadget. By contrast, at **$K = 2$** (`coupled_c2_k2_r6`), shuffling all `2 * P * n = 128` refresh units per phase separates `m_1` and `m_2` of the same wire across $\sim 1{,}000$ gates, so no 44-gate local cone sees both masks simultaneously — driving recovery to **`0.0%` across all 3 seeds**, at a steep **`684.4×` gate overhead** (`24,638` gates).
+1. **The Width Paradox (Exp 4A):** Increasing global width $4\times$ ($W = 64 \to 256$) inflates global degree-3 monomials by $64\times$ ($43.7\text{k} \to 2.80\text{M}$, or $>2.6 \times 10^5\times$ more global bit-ops) and defeats naive sliding-window attacks ($35.4\% \to 0.0\%$), **yet makes the backward dependency-cone cubic attack $1.8\times$ *faster* (`8.77 s` $\to$ `4.87 s`) while still recovering `13–16/31` (`41.9–51.6%`) of hidden births** ($3{,}573\times$ monomial reduction at $W = 256$). Wider random helper pools reduce accidental inter-fire collisions, pinning $k_{\text{cone}} \approx 16.5$ independent of $W$.
+2. **Uncoupled interleaving fools naive windows while *shrinking* dependency cones (Exp 4B):** Interleaving atomic MCT units across $P = 4$ disjoint-helper slots (`unit_uncoupled`) raises $k_{\text{win}}$ from `24.0` to `34.7` (driving naive window recovery to `0.0%`), but splits each slot's units across windows so $k_{\text{cone}}$ drops from `18.5` down to **`11.7`** — speeding up cone elimination $4.2\times$ (`8.48 s` $\to$ `2.00 s`, `4/31` recovery).
+3. **Adaptive-window full scanning breaks EVERY random-coupled construction via the small-cone tail (Exp 4D — falsifying the capped `0–3%` illusion):** Under a capped short window (`max_windows = 60, L = 44`), `unit_coupled_c2` (`1/31`) and `coupled_c2_k2_r6` (`0/31`) appeared nearly airtight. Removing the window cap (`95.4–99.8%` full-circuit coverage across 6 seeds, $N = 54$ births) and sweeping $L \in \{44, 96, 160\}$ reveals a **Goldilocks window at $L = 96$**:
+   - At $L = 96$, **`65–82%` of cones exceed $k_{\max} = 24$** (median $k_{\text{cone}} \approx 36\text{–}38$), which lets the attacker skip most windows in microseconds — **yet the remaining `18–35%` lower tail of smaller cones ($k \le 24$) breaks every single construction across nearly every seed**:
+     - `unit_coupled_c2` (`184×` gates): **`18/54` (`33.3%`, 6/6 seeds)** in **`8.93 s`**!
+     - `coupled_c2_k1_r6` (`291×` gates): **`15/54` (`27.8%`, 6/6 seeds)** at $L = 44$ and **`14/54` (`25.9%`, 6/6 seeds)** at $L = 96$.
+     - `coupled_c2_k2_r0` (`471×` gates): **`13/54` (`24.1%`, 5/6 seeds)** in **`22.05 s`** ($4.3\times$ higher than $L = 44$).
+     - `coupled_c2_k2_r6` (`684×` gates): **`9/54` (`16.7%`, 6/6 seeds)** in **`56.62 s`** — not a single seed survived!
+4. **Why random coupling & per-wire mask rotation fail — and the exact construction requirement:**
+   - **Per-wire mask rotation degrades cone expansion:** Even with two-phase cross-slot shuffled rotation (`r = 6`), adding refresh gadgets *shrinks* $k_{\text{cone}}$ (`19.2 → 17.2` at $L = 44$) and *reduces* the fraction of cones exceeding $k_{\max}$ at $L = 96$ (`77.5% → 65.3%` for $K = 1$; `82.4% → 70.2%` for $K = 2$), because isolated `w ^= prod(m)` units touch only 5 wires.
+   - **Median cone width is a mirage; worst-case *minimum* cone expansion is security.** Random cross-slot helper coupling pushes the *median* cone to `38` wires at $L = 96$, yet leaves an `18–35%` tail of $\le 24$-wire cones that leaks `17–33%` of hidden births. Defeating adaptive-$L$ dependency-cone slicing requires **deterministic worst-case expansion** (e.g. an expander-graph mixing schedule ensuring *every* window's minimum cone exceeds $k_{\max}$), with any mask refresh algebraically fused inside that wide mixing layer rather than emitted as per-wire gadgets.
 
 ---
 

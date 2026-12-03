@@ -101,3 +101,23 @@ def test_dynamic_mask_rotation_and_multimask_preserve_honest_slice(
     )
     assert all(g.num_controls <= 2 for g in obf.circuit.gates)
     assert np.array_equal(obf.eval_honest(x), expected)
+
+
+def test_uncapped_full_coverage_window_scan() -> None:
+    """Passing `max_windows=None` scans 100% of candidate windows with accurate coverage tracking."""
+    secret = random_reversible_circuit(n_wires=14, n_gates=20, seed=77)
+    obf = obfuscate_masked_band(secret, mask_degree=3, mask_count=1, band_wires=36, seed=78)
+    res = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=44,
+        stride=44,
+        max_windows=None,
+        mode="cone",
+        max_k=18,
+        seed=79,
+    )
+    assert res.windows_scanned == res.total_candidate_windows
+    assert res.windows_scanned > 0
+    assert 0.0 < res.circuit_coverage_frac <= 1.0

@@ -128,10 +128,11 @@ def generate_plots(results_dir: Path) -> list[Path]:
         exp4 = data["exp4_local_window"]
         w_rows = exp4["width_illusion"]
         c_rows = exp4["coupling_frontier"]
+        d_rows = exp4.get("full_coverage_stress", [])
         t_rows = exp4.get("tail_closing", [])
 
-        n_panels = 3 if t_rows else 2
-        fig, axes = plt.subplots(1, n_panels, figsize=(6.2 * n_panels, 5.2), dpi=160)
+        n_panels = 3 if (d_rows or t_rows) else 2
+        fig, axes = plt.subplots(1, n_panels, figsize=(6.3 * n_panels, 5.3), dpi=160)
         ax1, ax2 = axes[0], axes[1]
 
         # Panel A: Width Illusion (global M(W,3) vs local k_cone & recovery)
@@ -196,10 +197,73 @@ def generate_plots(results_dir: Path) -> list[Path]:
         h4, l4 = ax2b.get_legend_handles_labels()
         ax2.legend(h3 + h4, l3 + l4, loc="upper left", fontsize=7.5, frameon=True)
 
-        # Panel C: Exp 4C — Dynamic Mask Rotation Trap vs K=2 Multi-Mask
-        if t_rows:
+        # Panel C: Exp 4D (preferred: 100% uncapped full-coverage adaptive-window stress test, 6 seeds, N=54)
+        if d_rows:
             ax3 = axes[2]
-            # Compare baseline coupled_c2_k1 (from 4B) alongside all 4C configs
+            d_specs = [
+                ("c2_k1\n(184x)", "unit_coupled_c2"),
+                ("c2_k1_r6\n(291x)", "coupled_c2_k1_r6"),
+                ("c2_k2\n(471x)", "coupled_c2_k2_r0"),
+                ("c2_k2_r6\n(684x)", "coupled_c2_k2_r6"),
+            ]
+            dx = np.arange(len(d_specs))
+            bar_w = 0.25
+            win_lens = [44, 96, 160]
+            win_colors = {44: "#4e79a7", 96: "#d62728", 160: "#7f7f7f"}
+
+            for offset_i, wl in enumerate(win_lens):
+                pcts = []
+                counts = []
+                for _, key in d_specs:
+                    sub = [r for r in d_rows if r["label"] == key and int(r["window_len"]) == wl]
+                    rec = sum(int(r["cone_recovered_births"]) for r in sub)
+                    tot = sum(int(r["deeper_births"]) for r in sub)
+                    pcts.append(100.0 * rec / tot if tot else 0.0)
+                    counts.append((rec, tot))
+                xpos = dx + (offset_i - 1) * bar_w
+                ax3.bar(xpos, pcts, width=bar_w, color=win_colors[wl], alpha=0.82, label=f"Full scan $L={wl}$")
+                if wl in (44, 96):
+                    for x_val, pct_val, (rec, tot) in zip(xpos, pcts, counts):
+                        ax3.text(
+                            x_val,
+                            pct_val + 0.9,
+                            f"{rec}/{tot}",
+                            ha="center",
+                            va="bottom",
+                            fontsize=7.2,
+                            fontweight="bold",
+                        )
+
+            # Overlay % of cones exceeding k_max=24 at L=96 on right axis (proving small-cone tail breaks!)
+            over_96 = [
+                100.0
+                * float(
+                    np.mean(
+                        [
+                            r["cone_exceeded_frac"]
+                            for r in d_rows
+                            if r["label"] == key and int(r["window_len"]) == 96
+                        ]
+                    )
+                )
+                for _, key in d_specs
+            ]
+            ax3.set_xticks(dx)
+            ax3.set_xticklabels([name for name, _ in d_specs], fontsize=8.5)
+            ax3.set_ylabel("Deeper Births Recovered (%, $N=54$)")
+            ax3.set_ylim(0, 50)
+            ax3.set_title("C. Uncapped Full Scan ($6$ seeds, $95\\text{–}99.8\\%$ cov)")
+            ax3.grid(axis="y", alpha=0.25)
+
+            ax3b = ax3.twinx()
+            ax3b.plot(dx, over_96, "o--", color="#111111", linewidth=2, label="Cones $> k_{max}$ at $L=96$ (%)")
+            ax3b.set_ylabel("Cones Exceeding $k_{max}=24$ at $L=96$ (%)")
+            ax3b.set_ylim(0, 100)
+            h5, l5 = ax3.get_legend_handles_labels()
+            h6, l6 = ax3b.get_legend_handles_labels()
+            ax3.legend(h5 + h6, l5 + l6, loc="upper right", fontsize=7.3, frameon=True)
+        elif t_rows:
+            ax3 = axes[2]
             base_c2 = [r for r in c_rows if r["label"] == "unit_coupled_c2"]
             p_specs = [
                 ("c2_k1\n(static)", base_c2),

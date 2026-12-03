@@ -1,0 +1,519 @@
+"""Reversible circuit obfuscators implementing local mixing, degree-r masking, and parallel cover work.
+
+Every obfuscator produces an `ObfuscatedCircuit` satisfying the honest-slice contract:
+    G(x, 0^{W - n})[answer_slice] == C(x)   for all x in {0, 1}^n,
+while using only 0-, 1-, and 2-control reversible gates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+import numpy as np
+
+from crypto_forge.circuit import Circuit, Gate, emit_mct_dirty, random_reversible_circuit
+
+
+@dataclass(slots=True)
+class ObfuscatedCircuit:
+    """Published obfuscated circuit with metadata for cryptanalysis evaluation."""
+
+    name: str
+    circuit: Circuit
+    n_logical: int
+    answer_slice: slice
+    metadata: dict[str, int | float | str]
+
+    def eval_honest(self, x_bitsliced: np.ndarray) -> np.ndarray:
+        return self.circuit.eval_honest_slice(x_bitsliced, self.answer_slice)
+
+
+def _commutation_shuffle(gates: list[Gate], n_swaps: int, rng: np.random.Generator) -> list[Gate]:
+    """Randomly bubble adjacent commuting gates past each other (functionality-preserving)."""
+    out = list(gates)
+    m = len(out)
+    if m < 2 or n_swaps <= 0:
+        return out
+    for _ in range(n_swaps):
+        idx = int(rng.integers(0, m - 1))
+        if out[idx].commutes_with(out[idx + 1]):
+            out[idx], out[idx + 1] = out[idx + 1], out[idx]
+    return out
+
+
+def obfuscate_local_mix(
+    secret: Circuit,
+    mix_pairs: int | None = None,
+    shuffle_swaps: int | None = None,
+    seed: int = 0,
+) -> ObfuscatedCircuit:
+    """Naive W = n local mixing: random identity-pair insertion and commutation shuffling."""
+    rng = np.random.default_rng(seed)
+    n = secret.n_wires
+    n_pairs = mix_pairs if mix_pairs is not None else max(len(secret), 2 * n)
+    n_swaps = shuffle_swaps if shuffle_swaps is not None else 4 * (len(secret) + 2 * n_pairs)
+
+    gates = list(secret.gates)
+    for _ in range(n_pairs):
+        wires = rng.choice(n, size=3, replace=False)
+        g = Gate(
+            target=int(wires[0]),
+            c1=int(wires[1]),
+            p1=int(rng.integers(0, 2)),
+            c2=int(wires[2]),
+            p2=int(rng.integers(0, 2)),
+        )
+        pos = int(rng.integers(0, len(gates) + 1))
+        gates.insert(pos, g)
+        gates.insert(pos + 1, g)
+
+    gates = _commutation_shuffle(gates, n_swaps, rng)
+    return ObfuscatedCircuit(
+        name="local_mix",
+        circuit=Circuit(n_wires=n, gates=gates),
+        n_logical=n,
+        answer_slice=slice(0, n),
+        metadata={
+            "construction": "local_mix",
+            "width": n,
+            "mask_degree": 0,
+            "mask_count": 0,
+            "parallel_copies": 1,
+            "mix_pairs": n_pairs,
+            "gate_count": len(gates),
+        },
+    )
+
+
+def _merge_controls(
+    c_a: Sequence[tuple[int, int]], c_b: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]] | None:
+    """Merge and interleave two literal conjunctions so no mask monomial sits as a prefix."""
+    interleaved: list[tuple[int, int]] = []
+    max_len = max(len(c_a), len(c_b))
+    for i in range(max_len):
+        if i < len(c_a):
+            interleaved.append(c_a[i])
+        if i < len(c_b):
+            interleaved.append(c_b[i])
+    seen: dict[int, int] = {}
+    out: list[tuple[int, int]] = []
+    for w, p in interleaved:
+        if w in seen:
+            if seen[w] != p:
+                return None
+        else:
+            seen[w] = p
+            out.append((w, p))
+    return out
+
+
+def _sample_monomials(
+    serving: Sequence[int],
+    degree: int,
+    count: int,
+    rng: np.random.Generator,
+    exclude_set: set[tuple[int, ...]] | None = None,
+) -> list[tuple[int, ...]]:
+    """Sample `count` distinct sorted degree-`degree` tuples of wires from `serving`."""
+    if degree == 0 or count == 0:
+        return []
+    if len(serving) < degree:
+        raise ValueError(f"need at least {degree} serving band wires, got {len(serving)}")
+    chosen: list[tuple[int, ...]] = []
+    seen = set(exclude_set) if exclude_set else set()
+    attempts = 0
+    max_attempts = 200 * count + 100
+    while len(chosen) < count:
+        attempts += 1
+        if attempts > max_attempts:
+            raise RuntimeError("exhausted distinct monomials in serving band")
+        pick = tuple(sorted(int(w) for w in rng.choice(serving, size=degree, replace=False)))
+        if pick not in seen:
+            seen.add(pick)
+            chosen.append(pick)
+    return chosen
+
+
+def _emit_band_seeding(
+    data_wires: Sequence[int],
+    band_wires: Sequence[int],
+    n_gates: int,
+    rng: np.random.Generator,
+) -> list[Gate]:
+    """Mix input register nonlinearly into band wires without modifying `data_wires`.
+
+    Uses balanced CNOT+Toffoli warmup sweeps so every band wire is balanced (~50% weight)
+    and high-degree, preventing degenerate zero-product masks (`b_a & b_b == 0`).
+    """
+    gates: list[Gate] = []
+    all_src = list(data_wires) + list(band_wires)
+    n_data = len(data_wires)
+    # Pass 1: seed each band wire with a balanced linear XOR of two data wires + a nonlinear Toffoli.
+    for idx, bw in enumerate(band_wires):
+        d1 = data_wires[idx % n_data]
+        d2 = data_wires[(idx * 5 + 1) % n_data]
+        d3 = data_wires[(idx * 7 + 2) % n_data]
+        gates.append(Gate(target=bw, c1=d1, p1=int(rng.integers(0, 2))))
+        if d2 != d3:
+            gates.append(
+                Gate(
+                    target=bw,
+                    c1=d2,
+                    p1=int(rng.integers(0, 2)),
+                    c2=d3,
+                    p2=int(rng.integers(0, 2)),
+                )
+            )
+    # Pass 2: 4 full nonlinear warmup sweeps touching every band wire deterministically.
+    for _sweep in range(4):
+        for bw in band_wires:
+            while True:
+                c1, c2 = rng.choice(all_src, size=2, replace=False)
+                c1, c2 = int(c1), int(c2)
+                if c1 != bw and c2 != bw:
+                    break
+            gates.append(
+                Gate(
+                    target=bw,
+                    c1=c1,
+                    p1=int(rng.integers(0, 2)),
+                    c2=c2,
+                    p2=int(rng.integers(0, 2)),
+                )
+            )
+    # Pass 3: additional random 2-control Toffolis writing only to band wires.
+    for _ in range(n_gates):
+        t = int(rng.choice(band_wires))
+        while True:
+            c1, c2 = rng.choice(all_src, size=2, replace=False)
+            c1, c2 = int(c1), int(c2)
+            if c1 != t and c2 != t:
+                break
+        gates.append(
+            Gate(
+                target=t,
+                c1=c1,
+                p1=int(rng.integers(0, 2)),
+                c2=c2,
+                p2=int(rng.integers(0, 2)),
+            )
+        )
+    return gates
+
+
+def _emit_closing_scramble(
+    scramble_targets: Sequence[int],
+    all_wires: Sequence[int],
+    n_gates: int,
+    rng: np.random.Generator,
+) -> list[Gate]:
+    """Scramble non-answer wires (data + band) at output without touching answer wires."""
+    gates: list[Gate] = []
+    if len(scramble_targets) == 0 or len(all_wires) < 3:
+        return gates
+    for _ in range(n_gates):
+        t = int(rng.choice(scramble_targets))
+        while True:
+            c1, c2 = rng.choice(all_wires, size=2, replace=False)
+            c1, c2 = int(c1), int(c2)
+            if c1 != t and c2 != t:
+                break
+        gates.append(
+            Gate(
+                target=t,
+                c1=c1,
+                p1=int(rng.integers(0, 2)),
+                c2=c2,
+                p2=int(rng.integers(0, 2)),
+            )
+        )
+    return gates
+
+
+def _compile_masked_fire(
+    gate: Gate,
+    data_wires: Sequence[int],
+    masks: dict[int, list[tuple[int, ...]]],
+    helper_pool: Sequence[int],
+    rng: np.random.Generator,
+) -> list[Gate]:
+    """Compile a logical gate on masked carriers without unmasking any operand."""
+    t_phys = data_wires[gate.target]
+    if gate.c1 < 0:
+        return [Gate(target=t_phys)]
+
+    # Expand operand 1: (x_{c1} ^ p1) ^ sum_{m in masks[c1]} prod(m)
+    terms1: list[list[tuple[int, int]]] = [[(data_wires[gate.c1], gate.p1)]]
+    for mon in masks[gate.c1]:
+        terms1.append([(w, 0) for w in mon])
+
+    if gate.c2 < 0:
+        units = terms1
+    else:
+        terms2: list[list[tuple[int, int]]] = [[(data_wires[gate.c2], gate.p2)]]
+        for mon in masks[gate.c2]:
+            terms2.append([(w, 0) for w in mon])
+        units = []
+        for u in terms1:
+            for v in terms2:
+                merged = _merge_controls(u, v)
+                if merged is not None:
+                    units.append(merged)
+
+    # Shuffle units so terms are not emitted in a predictable algebraic order.
+    perm = rng.permutation(len(units))
+    emitted: list[Gate] = []
+    for idx in perm:
+        ctrls = units[int(idx)]
+        forbidden = {t_phys} | {w for w, _ in ctrls}
+        avail = [w for w in helper_pool if w not in forbidden]
+        k_need = max(0, len(ctrls) - 2)
+        if len(avail) < k_need:
+            raise ValueError(
+                f"insufficient dirty helpers: need {k_need}, have {len(avail)} "
+                f"(increase band_wires)"
+            )
+        if k_need > 0:
+            picked = [int(w) for w in rng.choice(avail, size=k_need, replace=False)]
+        else:
+            picked = []
+        emitted.extend(emit_mct_dirty(t_phys, ctrls, picked))
+    return emitted
+
+
+def obfuscate_masked_band(
+    secret: Circuit,
+    mask_degree: int = 2,
+    mask_count: int = 1,
+    band_wires: int | None = None,
+    seed_gates: int | None = None,
+    growth_per_fire: int = 2,
+    close_gates: int | None = None,
+    shuffle_swaps: int = 0,
+    seed: int = 0,
+) -> ObfuscatedCircuit:
+    """Width-expanded degree-r multi-mask reversible obfuscation (inspired by Local-Mixing Stage 2).
+
+    Layout on W = 2n + B wires:
+      - 0 .. n-1:         data register carrying x_i = d_i ^ sum_{q=1}^{K} prod(m_{i,q})
+      - n .. 2n-1:        answer register (starts 0^n, receives C(x) at end)
+      - 2n .. 2n+B-1:     nonlinear band register (split into serving + growing/helper banks)
+
+    The honest slice is (x, 0^{W-n}) -> (junk, C(x), junk).
+    """
+    if mask_degree < 1 or mask_degree > 3:
+        raise ValueError("mask_degree must be 1, 2, or 3")
+    rng = np.random.default_rng(seed)
+    n = secret.n_wires
+    # Minimum band size: enough serving wires for distinct monomials + enough dirty helpers
+    # (max control count in a fire is 2 * mask_degree, needing 2 * mask_degree - 2 helpers).
+    min_serving = max(n, mask_degree + 4)
+    min_helpers = max(6, 2 * mask_degree + 2)
+    b_wires = band_wires if band_wires is not None else max(2 * n, min_serving + min_helpers)
+    if b_wires < min_serving + min_helpers:
+        b_wires = min_serving + min_helpers
+
+    total_wires = 2 * n + b_wires
+    data_wires = list(range(0, n))
+    ans_wires = list(range(n, 2 * n))
+    all_band = list(range(2 * n, total_wires))
+    split = max(min_serving, b_wires // 2)
+    if b_wires - split < min_helpers:
+        split = b_wires - min_helpers
+    serving = all_band[:split]
+    growing = all_band[split:]
+
+    gates: list[Gate] = []
+
+    # 1. Seed band wires nonlinearly from input register `0..n-1`.
+    n_seed = seed_gates if seed_gates is not None else 3 * b_wires
+    gates.extend(_emit_band_seeding(data_wires, all_band, n_seed, rng))
+
+    # 2. Sample K persistent degree-r masks per logical wire from the serving bank and apply them.
+    masks: dict[int, list[tuple[int, ...]]] = {}
+    used_globally: set[tuple[int, ...]] = set()
+    for i in range(n):
+        mons = _sample_monomials(serving, mask_degree, mask_count, rng)
+        masks[i] = mons
+        used_globally.update(mons)
+        for mon in mons:
+            ctrls = [(w, 0) for w in mon]
+            k_need = max(0, len(ctrls) - 2)
+            picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+            gates.extend(emit_mct_dirty(data_wires[i], ctrls, picked))
+
+    # 3. Compile each gate of C as a masked fire, interleaved with nonlinear growth on `growing`.
+    for g in secret.gates:
+        gates.extend(_compile_masked_fire(g, data_wires, masks, growing, rng))
+        # Evolve growing band wires nonlinearly (never touching serving wires or data wires).
+        if growth_per_fire > 0 and len(growing) >= 3:
+            for _ in range(growth_per_fire):
+                w3 = rng.choice(growing, size=3, replace=False)
+                gates.append(
+                    Gate(
+                        target=int(w3[0]),
+                        c1=int(w3[1]),
+                        p1=int(rng.integers(0, 2)),
+                        c2=int(w3[2]),
+                        p2=int(rng.integers(0, 2)),
+                    )
+                )
+
+    # 4. Extract C(x) into answer register `n..2n-1` without ever unmasking `data_wires`.
+    for i in range(n):
+        gates.append(Gate(target=ans_wires[i], c1=data_wires[i], p1=0))
+        for mon in masks[i]:
+            ctrls = [(w, 0) for w in mon]
+            k_need = max(0, len(ctrls) - 2)
+            picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+            gates.extend(emit_mct_dirty(ans_wires[i], ctrls, picked))
+
+    # 5. Closing scramble on data + band wires so output is `(junk, C(x), junk)`.
+    n_close = close_gates if close_gates is not None else 2 * (n + b_wires)
+    gates.extend(_emit_closing_scramble(data_wires + all_band, list(range(total_wires)), n_close, rng))
+
+    if shuffle_swaps > 0:
+        gates = _commutation_shuffle(gates, shuffle_swaps, rng)
+
+    return ObfuscatedCircuit(
+        name=f"mask_d{mask_degree}_k{mask_count}_w{total_wires}",
+        circuit=Circuit(n_wires=total_wires, gates=gates),
+        n_logical=n,
+        answer_slice=slice(n, 2 * n),
+        metadata={
+            "construction": f"masked_d{mask_degree}",
+            "width": total_wires,
+            "band_wires": b_wires,
+            "mask_degree": mask_degree,
+            "mask_count": mask_count,
+            "parallel_copies": 1,
+            "gate_count": len(gates),
+        },
+    )
+
+
+def obfuscate_parallel_cover(
+    secret: Circuit,
+    n_copies: int = 2,
+    mask_degree: int = 2,
+    mask_count: int = 1,
+    band_per_copy: int | None = None,
+    seed: int = 0,
+) -> ObfuscatedCircuit:
+    """Vitalik's 'parallel cover work': P intertwined masked circuits on one shared wide register.
+
+    Runs 1 real secret circuit C alongside P - 1 decoy reversible circuits of identical size
+    across a wide W = (P + 1)*n + B wire register, with shared band seeding, shared serving
+    masks, interleaved fires, and a closing scramble leaving only C(x) on `answer_slice`.
+    """
+    if n_copies < 1:
+        raise ValueError("n_copies must be >= 1")
+    rng = np.random.default_rng(seed)
+    n = secret.n_wires
+    n_gates = len(secret)
+
+    # Generate P-1 decoy circuits of the same size as C and place C at a secret slot.
+    real_slot = int(rng.integers(0, n_copies))
+    circuits: list[Circuit] = []
+    for slot in range(n_copies):
+        if slot == real_slot:
+            circuits.append(secret)
+        else:
+            circuits.append(random_reversible_circuit(n, n_gates, seed=seed + 1009 * (slot + 1)))
+
+    # Wire layout:
+    #   0 .. n-1:             public input x (copied into each slot's working register)
+    #   n .. 2n-1:            answer register (holds C(x) at output)
+    #   2n .. (2+P)*n-1:      P parallel working data registers (slot s uses [2n + s*n .. 2n + (s+1)*n))
+    #   (2+P)*n .. W-1:       shared nonlinear band (serving + growing/helper banks)
+    min_serving = max(n_copies * n, mask_degree + 4)
+    min_helpers = max(6, 2 * mask_degree + 2)
+    b_per = band_per_copy if band_per_copy is not None else max(n, 8)
+    b_wires = max(n_copies * b_per, min_serving + min_helpers)
+
+    input_wires = list(range(0, n))
+    ans_wires = list(range(n, 2 * n))
+    slot_data = [list(range((2 + s) * n, (3 + s) * n)) for s in range(n_copies)]
+    band_start = (2 + n_copies) * n
+    total_wires = band_start + b_wires
+    all_band = list(range(band_start, total_wires))
+    split = max(min_serving, b_wires // 2)
+    if b_wires - split < min_helpers:
+        split = b_wires - min_helpers
+    serving = all_band[:split]
+    growing = all_band[split:]
+
+    gates: list[Gate] = []
+
+    # 1. Seed shared band nonlinearly from input_wires (leaving input_wires = x).
+    gates.extend(_emit_band_seeding(input_wires, all_band, 2 * b_wires, rng))
+
+    # 2. Initialize all P slots with x (XORed into their zeroed working registers) + degree-r masks.
+    slot_masks: list[dict[int, list[tuple[int, ...]]]] = []
+    for s in range(n_copies):
+        masks_s: dict[int, list[tuple[int, ...]]] = {}
+        for i in range(n):
+            gates.append(Gate(target=slot_data[s][i], c1=input_wires[i], p1=0))
+            mons = _sample_monomials(serving, mask_degree, mask_count, rng)
+            masks_s[i] = mons
+            for mon in mons:
+                ctrls = [(w, 0) for w in mon]
+                k_need = max(0, len(ctrls) - 2)
+                picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+                gates.extend(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+        slot_masks.append(masks_s)
+
+    # Scramble the original input wires now that every slot holds a masked copy of x.
+    gates.extend(_emit_closing_scramble(input_wires, list(range(total_wires)), 2 * n, rng))
+
+    # 3. Interleave fires across all P parallel circuits in random slot order per step.
+    for step in range(n_gates):
+        order = rng.permutation(n_copies)
+        for s_idx in order:
+            s = int(s_idx)
+            g = circuits[s].gates[step]
+            gates.extend(_compile_masked_fire(g, slot_data[s], slot_masks[s], growing, rng))
+        # Grow shared band between steps.
+        if len(growing) >= 3:
+            for _ in range(2):
+                w3 = rng.choice(growing, size=3, replace=False)
+                gates.append(
+                    Gate(
+                        target=int(w3[0]),
+                        c1=int(w3[1]),
+                        p1=int(rng.integers(0, 2)),
+                        c2=int(w3[2]),
+                        p2=int(rng.integers(0, 2)),
+                    )
+                )
+
+    # 4. Extract only the real slot's output into `ans_wires`.
+    for i in range(n):
+        gates.append(Gate(target=ans_wires[i], c1=slot_data[real_slot][i], p1=0))
+        for mon in slot_masks[real_slot][i]:
+            ctrls = [(w, 0) for w in mon]
+            k_need = max(0, len(ctrls) - 2)
+            picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+            gates.extend(emit_mct_dirty(ans_wires[i], ctrls, picked))
+
+    # 5. Closing scramble across all non-answer wires (input + all P working slots + band).
+    non_answer = input_wires + [w for s in range(n_copies) for w in slot_data[s]] + all_band
+    gates.extend(_emit_closing_scramble(non_answer, list(range(total_wires)), 2 * len(non_answer), rng))
+
+    return ObfuscatedCircuit(
+        name=f"parallel_p{n_copies}_d{mask_degree}_w{total_wires}",
+        circuit=Circuit(n_wires=total_wires, gates=gates),
+        n_logical=n,
+        answer_slice=slice(n, 2 * n),
+        metadata={
+            "construction": f"parallel_d{mask_degree}",
+            "width": total_wires,
+            "band_wires": b_wires,
+            "mask_degree": mask_degree,
+            "mask_count": mask_count,
+            "parallel_copies": n_copies,
+            "gate_count": len(gates),
+        },
+    )

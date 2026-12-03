@@ -430,47 +430,66 @@ def run_exp4c_tail_closing(
     return rows
 
 
-def run_all_benchmarks(out_dir: Path) -> dict[str, Any]:
-    """Run all four benchmark suites and persist JSON + CSV artifacts in `out_dir`."""
+def run_all_benchmarks(out_dir: Path, include_exp4: bool = True) -> dict[str, Any]:
+    """Run the benchmark suite and persist JSON + CSV artifacts in `out_dir`.
+
+    When `include_exp4=False` (`--fast`), runs Experiments 1-3 (~50s on Apple Silicon).
+    When `include_exp4=True` (default), runs all Experiments 1-4C (~9-10 min on Apple Silicon).
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.perf_counter()
+    total_stages = 5 if include_exp4 else 3
 
-    print("[1/4] Running Experiment 1: Algebraic Exposure Phase Transition & Resynthesis...")
+    print(f"[1/{total_stages}] Running Experiment 1: Algebraic Exposure Phase Transition & Resynthesis...")
     exp1 = run_exp1_exposure_phase_transition()
     print(f"      done ({len(exp1)} runs)")
 
-    print("[2/4] Running Experiment 2: Tensor-Power GF(2) Elimination Width Scaling...")
+    print(f"[2/{total_stages}] Running Experiment 2: Tensor-Power GF(2) Elimination Width Scaling...")
     exp2 = run_exp2_tensor_power_scaling()
     print(f"      done ({len(exp2['measurements'])} width/degree points)")
 
-    print("[3/4] Running Experiment 3: CDCL SAT (CaDiCaL195) Preimage Inversion Scaling...")
+    print(f"[3/{total_stages}] Running Experiment 3: CDCL SAT (CaDiCaL195) Preimage Inversion Scaling...")
     exp3 = run_exp3_sat_preimage_scaling()
     print(f"      done ({len(exp3)} SAT instances)")
 
-    print("[4/4] Running Experiment 4: Active-Wire Local-Window & Dependency-Cone Scaling...")
-    exp4 = run_exp4_local_window_scaling()
-    print(
-        f"      done ({len(exp4['width_illusion'])} width points, "
-        f"{len(exp4['coupling_frontier'])} coupling points)"
-    )
-
-    payload = {
-        "total_wall_sec": round(time.perf_counter() - t_start, 2),
+    payload: dict[str, Any] = {
         "exp1_exposure": exp1,
         "exp2_tensor_scaling": exp2,
         "exp3_sat_scaling": exp3,
-        "exp4_local_window": exp4,
     }
-
-    (out_dir / "benchmarks.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-
-    for name, table in [
+    csv_tables: list[tuple[str, list[dict[str, Any]]]] = [
         ("exp1_exposure.csv", exp1),
         ("exp2_tensor_scaling.csv", exp2["measurements"]),
         ("exp3_sat_scaling.csv", exp3),
-        ("exp4a_width_illusion.csv", exp4["width_illusion"]),
-        ("exp4b_coupling_frontier.csv", exp4["coupling_frontier"]),
-    ]:
+    ]
+
+    if include_exp4:
+        print(f"[4/{total_stages}] Running Experiment 4A-B: Active-Wire Local-Window & Coupling Frontier...")
+        exp4 = run_exp4_local_window_scaling()
+        print(
+            f"      done ({len(exp4['width_illusion'])} width points, "
+            f"{len(exp4['coupling_frontier'])} coupling points)"
+        )
+
+        print(f"[5/{total_stages}] Running Experiment 4C: Dynamic Mask Rotation vs K=2 Multi-Mask...")
+        exp4c = run_exp4c_tail_closing()
+        exp4["tail_closing"] = exp4c
+        print(f"      done ({len(exp4c)} tail-closing points)")
+
+        payload["exp4_local_window"] = exp4
+        csv_tables.extend(
+            [
+                ("exp4a_width_illusion.csv", exp4["width_illusion"]),
+                ("exp4b_coupling_frontier.csv", exp4["coupling_frontier"]),
+                ("exp4c_tail_closing.csv", exp4c),
+            ]
+        )
+
+    payload["total_wall_sec"] = round(time.perf_counter() - t_start, 2)
+
+    (out_dir / "benchmarks.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    for name, table in csv_tables:
         if table:
             with (out_dir / name).open("w", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(f, fieldnames=list(table[0].keys()))

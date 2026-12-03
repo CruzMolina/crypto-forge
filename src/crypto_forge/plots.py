@@ -21,7 +21,7 @@ def _group_mean(rows: list[dict[str, Any]], key: str, value: str) -> dict[str, f
 
 
 def generate_plots(results_dir: Path) -> list[Path]:
-    """Generate all three scaling figures from `results_dir/benchmarks.json`."""
+    """Generate all four scaling figures from `results_dir/benchmarks.json`."""
     data = json.loads((results_dir / "benchmarks.json").read_text(encoding="utf-8"))
     saved: list[Path] = []
 
@@ -211,7 +211,7 @@ def generate_plots(results_dir: Path) -> list[Path]:
             px = np.arange(len(p_specs))
             p_cone_k = [float(np.mean([r["cone_median_max_k"] for r in rs])) for _, rs in p_specs]
             p_cone_rec = [100.0 * float(np.mean([r["cone_recovery_rate"] for r in rs])) for _, rs in p_specs]
-            bar_colors = ["#2ca02c", "#d62728", "#9467bd", "#2ca02c", "#d62728"]
+            bar_colors = ["#2ca02c", "#d62728", "#9467bd", "#2ca02c", "#2ca02c"]
 
             ax3.bar(px, p_cone_rec, width=0.52, color=bar_colors, alpha=0.72, label="Cone cubic recovery (%)")
             for idx_p, val in enumerate(p_cone_rec):
@@ -220,7 +220,7 @@ def generate_plots(results_dir: Path) -> list[Path]:
             ax3.set_xticklabels([name for name, _ in p_specs], fontsize=8.5)
             ax3.set_ylabel("Deeper Births Recovered (%)")
             ax3.set_ylim(0, 52)
-            ax3.set_title("C. Mask-Rotation Side-Channel Trap (Exp 4C)")
+            ax3.set_title("C. Rotation: K=1 Trap vs. K=2 Split (Exp 4C)")
             ax3.grid(axis="y", alpha=0.25)
 
             ax3b = ax3.twinx()

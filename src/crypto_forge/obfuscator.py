@@ -150,7 +150,7 @@ def _emit_band_seeding(
     gates: list[Gate] = []
     all_src = list(data_wires) + list(band_wires)
     n_data = len(data_wires)
-    # Pass 1: seed each band wire with a balanced linear XOR of two data wires + a nonlinear Toffoli.
+    # Pass 1: seed each band wire with a balanced linear XOR of one data wire + a nonlinear Toffoli.
     for idx, bw in enumerate(band_wires):
         d1 = data_wires[idx % n_data]
         d2 = data_wires[(idx * 5 + 1) % n_data]
@@ -661,14 +661,16 @@ def obfuscate_interleaved_cover(
                                     )
                                 )
 
-        # Optional dynamic mask rotation (add-new-then-remove-old: never unmasks any carrier).
+        # Optional dynamic mask rotation (two-phase add-new-then-remove-old, shuffled across all
+        # slots/wires with full cross-slot coupling so no carrier is ever unmasked in the clear).
         if mask_refresh_interval > 0 and (step + 1) % mask_refresh_interval == 0 and step + 1 < n_gates:
-            refresh_units: list[list[Gate]] = []
+            new_refresh_units: list[list[Gate]] = []
+            old_refresh_units: list[list[Gate]] = []
             for s in range(n_copies):
                 for i in range(n):
                     old_mons = slot_masks[s][i]
                     new_mons = _sample_monomials(serving, mask_degree, mask_count, rng, exclude_set=set(old_mons))
-                    # Apply new mask(s) first (double-masked), then cancel old mask(s).
+                    # Phase 1: apply new mask(s) (wire becomes double-masked).
                     for mon in new_mons:
                         ctrls = [(w, 0) for w in mon]
                         k_need = max(0, len(ctrls) - 2)
@@ -677,7 +679,8 @@ def obfuscate_interleaved_cover(
                             if k_need
                             else []
                         )
-                        refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+                        new_refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+                    # Phase 2: cancel old mask(s) after all new masks are applied.
                     for mon in old_mons:
                         ctrls = [(w, 0) for w in mon]
                         k_need = max(0, len(ctrls) - 2)
@@ -686,27 +689,30 @@ def obfuscate_interleaved_cover(
                             if k_need
                             else []
                         )
-                        refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+                        old_refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
                     slot_masks[s][i] = new_mons
-            # Emit refresh units in interleaved order (preserving per-wire new-before-old order).
-            for unit in refresh_units:
-                gates.extend(unit)
-                if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
-                    t_h = int(rng.choice(growing))
-                    while True:
-                        c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
-                        c1, c2 = int(c1), int(c2)
-                        if c1 != t_h and c2 != t_h:
-                            break
-                    gates.append(
-                        Gate(
-                            target=t_h,
-                            c1=c1,
-                            p1=int(rng.integers(0, 2)),
-                            c2=c2,
-                            p2=int(rng.integers(0, 2)),
-                        )
-                    )
+            # Shuffle all Phase-1 units across slots/wires, then all Phase-2 units across slots/wires,
+            # injecting `coupling_per_unit` cross-slot Toffolis after every refresh unit.
+            for phase_units in (new_refresh_units, old_refresh_units):
+                for u_idx in rng.permutation(len(phase_units)):
+                    gates.extend(phase_units[int(u_idx)])
+                    if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
+                        for _ in range(coupling_per_unit):
+                            t_h = int(rng.choice(growing))
+                            while True:
+                                c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
+                                c1, c2 = int(c1), int(c2)
+                                if c1 != t_h and c2 != t_h:
+                                    break
+                            gates.append(
+                                Gate(
+                                    target=t_h,
+                                    c1=c1,
+                                    p1=int(rng.integers(0, 2)),
+                                    c2=c2,
+                                    p2=int(rng.integers(0, 2)),
+                                )
+                            )
 
     for i in range(n):
         gates.append(Gate(target=ans_wires[i], c1=slot_data[real_slot][i], p1=0))

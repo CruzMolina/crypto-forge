@@ -1,7 +1,7 @@
 # Crypto Forge — Empirical Scaling Report
 
 **Hardware:** Apple M2 Pro (arm64), Python 3.12.16, NumPy 2.5.5, PySAT 1.9 (`CaDiCaL195`).
-**Verification:** `tests/` — **24/24 passing** in `3.34 s`, 100% deterministic seeds (Exp 1–3: `49.38 s`; Exp 4: `343.1 s` across 3 seeds × 11 configs × 2 attacks).
+**Verification:** `tests/` — **28/28 passing** in `3.26 s`, 100% deterministic seeds (Exp 1–3: `49.38 s`; Exp 4A–B: `343.1 s`; Exp 4C: `174.9 s`).
 
 ---
 
@@ -99,9 +99,20 @@ All runs use $n = 16$ logical inputs ($2^{16} = 65{,}536 \gg M(k_{\max}, 3) = 2{
 | `unit_coupled_c4` | `130` | `7,794` (`216.5×`) | `45.8` / `0.0%` | `20.0` (`21.0`) | `4.4%` | `6.7%` | `14.51 s` |
 | `unit_coupled_c6` | `130` | `8,937` (`248.3×`) | `48.3` / `0.0%` | **`21.0`** (`22.0`) | `5.0%` | `7.4%` | `16.74 s` |
 
+### Experiment 4C: Closing the Tail? Dynamic Mask Rotation vs. $K = 2$ Multi-Mask (`3 seeds`, $n = 16$, $k_{\max} = 24$)
+
+| Construction | $P$ | $K$ | Rotation `r` | Width $W$ | Gates (Overhead) | Naive $k_{\text{win}}$ / Rec | Cone $k_{\text{cone}}$ (`p90`) | **Cone Recovery** | **Cone Wall Time** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `unit_coupled_c2` *(4B ref)* | 4 | 1 | `0` (static) | `130` | `6,637` (`184.4×`) | `40.7` / `0.0%` | `19.8` (`20.3`) | **`3.0%`** | `13.36 s` |
+| `coupled_c2_k1_r6` | 4 | 1 | `6` | `130` | `9,796` (`272.1×`) | `41.5` / `0.0%` | **`17.3`** (`19.8`) | **`27.9%`** | `9.88 s` |
+| `d3_k2_p1` | 1 | 2 | `0` (static) | `68` | `3,984` (`110.7×`) | `24.7` / `36.0%` | `20.0` (`22.3`) | **`38.4%`** | `11.28 s` |
+| `coupled_c2_k2_r0` | 4 | 2 | `0` (static) | `130` | `16,948` (`470.8×`) | `36.8` / `0.0%` | `20.3` (`22.3`) | **`3.7%`** | `15.42 s` |
+| `coupled_c2_k2_r6` | 4 | 2 | `6` | `130` | `23,320` (`647.8×`) | `38.5` / `0.0%` | `20.0` (`21.3`) | **`14.1%`** | `13.64 s` |
+
 ![Active-Wire Local-Window & Dependency-Cone Scaling](fig4_local_window_vs_width.png)
 
 ### Key Takeaways for Width-Based Obfuscation
 1. **The Width Paradox (Exp 4A):** Increasing global width $4\times$ ($W = 64 \to 256$) inflates global degree-3 monomials by $64\times$ ($43.7\text{k} \to 2.80\text{M}$, or $>2.6 \times 10^5\times$ more global bit-ops) and defeats naive sliding-window attacks ($35.4\% \to 0.0\%$), **yet makes the backward dependency-cone cubic attack $1.8\times$ *faster* (`8.77 s` $\to$ `4.87 s`) while still recovering `42.1–51.2%` of hidden births** ($3{,}573\times$ monomial reduction at $W = 256$). Wider random helper pools reduce accidental wire collisions between adjacent fires, isolating each fire's dependency cone at $k_{\text{cone}} \approx 16.5$ independent of $W$.
 2. **Uncoupled interleaving fools naive windows while *shrinking* dependency cones (Exp 4B):** Interleaving atomic MCT units across $P = 4$ disjoint-helper slots (`unit_uncoupled`) raises $k_{\text{win}}$ from `24.0` to `34.7` (driving naive window recovery to `0.0%`), but splits each slot's units across windows so $k_{\text{cone}}$ drops from `18.5` down to **`11.7`** — speeding up cone elimination $4.2\times$ (`8.48 s` $\to$ `2.00 s`, still `12.8%` recovery).
-3. **Shared-helper cross-slot coupling raises $k_{\text{cone}}$, but hits diminishing returns without dynamic mask rotation:** Sharing one dirty-helper pool across all $P = 4$ slots and injecting $c$ cross-slot nonlinear coupling gates per atomic unit (`unit_coupled_c1..c6`) pushes $k_{\text{cone}}$ back up (`11.7` $\to$ `21.0`), slows cone attacks $8.4\times$ (`2.00 s` $\to$ `16.74 s`), and cuts recovery from `35.4%` down to `3.0–7.4%`. However, even at `248×` gate overhead (`c = 6`), a ~`3–7%` recovery tail persists because static read-only serving masks and low-helper fire terms still appear in small cones. Closing that tail requires **dynamic mask rotation / wire migration** mid-compute — not just wider registers or more helper-pool mixing.
+3. **Shared-helper cross-slot coupling cuts recovery ~10×, and beats extra same-degree masks on cost (Exp 4B & 4C):** Sharing one dirty-helper pool across $P = 4$ slots plus `c = 2` cross-slot nonlinear coupling gates per unit (`unit_coupled_c2`) raises $k_{\text{cone}}$ from `11.7` to `19.8–21.0`, slows cone attacks $6.7–8.4\times$, and slashes recovery from `35.4%` down to **`3.0%`** at `184×` gate overhead. Doubling masks to $K = 2$ (`coupled_c2_k2_r0`, `471×` overhead) achieves `3.7%` (no better than `K = 1` at $2.5\times$ the gates), and isolated `d3_k2_p1` is still `38.4%` exposed.
+4. **Naive dynamic mask rotation is a side-channel trap (Exp 4C — falsified our own hypothesis):** Adding periodic add-new-then-remove-old mask rotation (`r = 6`) **increased** gate count by `+48%` (`6,637` $\to$ `9,796`) while **worsening** dependency-cone recovery **$9\times$** (`3.0%` $\to$ **`27.9%`** for $K = 1$; `3.7%` $\to$ **`14.1%`** for $K = 2$). Because an isolated per-wire rotation gadget emits `w ^= prod(m_new); w ^= prod(m_old)` touching only `{w, m_old, m_new, 1 helper}` (~9 wires), it hands the dependency-cone attacker a compact local unmasking oracle revealing exactly which band wires mask `w`. Any safe mask refresh must be **algebraically fused across many wires inside a wide mixing layer** rather than emitted as per-wire add-new/remove-old gadgets.

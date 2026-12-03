@@ -536,10 +536,11 @@ def obfuscate_interleaved_cover(
     mask_count: int = 1,
     interleave_mode: str = "unit_coupled",
     coupling_per_unit: int = 2,
+    mask_refresh_interval: int = 0,
     band_per_copy: int | None = None,
     seed: int = 0,
 ) -> ObfuscatedCircuit:
-    """Parallel cover work with explicit control over fire interleaving & cross-slot coupling.
+    """Parallel cover work with explicit control over fire interleaving, coupling & mask rotation.
 
     Modes
     -----
@@ -552,6 +553,9 @@ def obfuscate_interleaved_cover(
       writing into the shared helper pool between atomic units (100% functionality-preserving
       because dirty helpers are restored by every Barenco Lemma 7.2 unit, while forcing
       target backward dependency cones `k_cone` to entangle across slots).
+    - `mask_refresh_interval > 0`: every `mask_refresh_interval` logical steps, rotates every
+      slot's active masks via add-new-then-remove-old (`w ^= prod(m_new)`, then `w ^= prod(m_old)`)
+      so no logical carrier is ever unmasked in the clear while refreshing algebraic support.
     """
     if interleave_mode not in {"whole_fire", "unit_uncoupled", "unit_coupled"}:
         raise ValueError(f"unknown interleave_mode: {interleave_mode}")
@@ -657,6 +661,53 @@ def obfuscate_interleaved_cover(
                                     )
                                 )
 
+        # Optional dynamic mask rotation (add-new-then-remove-old: never unmasks any carrier).
+        if mask_refresh_interval > 0 and (step + 1) % mask_refresh_interval == 0 and step + 1 < n_gates:
+            refresh_units: list[list[Gate]] = []
+            for s in range(n_copies):
+                for i in range(n):
+                    old_mons = slot_masks[s][i]
+                    new_mons = _sample_monomials(serving, mask_degree, mask_count, rng, exclude_set=set(old_mons))
+                    # Apply new mask(s) first (double-masked), then cancel old mask(s).
+                    for mon in new_mons:
+                        ctrls = [(w, 0) for w in mon]
+                        k_need = max(0, len(ctrls) - 2)
+                        picked = (
+                            [int(w) for w in rng.choice(slot_helpers[s], size=k_need, replace=False)]
+                            if k_need
+                            else []
+                        )
+                        refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+                    for mon in old_mons:
+                        ctrls = [(w, 0) for w in mon]
+                        k_need = max(0, len(ctrls) - 2)
+                        picked = (
+                            [int(w) for w in rng.choice(slot_helpers[s], size=k_need, replace=False)]
+                            if k_need
+                            else []
+                        )
+                        refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
+                    slot_masks[s][i] = new_mons
+            # Emit refresh units in interleaved order (preserving per-wire new-before-old order).
+            for unit in refresh_units:
+                gates.extend(unit)
+                if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
+                    t_h = int(rng.choice(growing))
+                    while True:
+                        c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
+                        c1, c2 = int(c1), int(c2)
+                        if c1 != t_h and c2 != t_h:
+                            break
+                    gates.append(
+                        Gate(
+                            target=t_h,
+                            c1=c1,
+                            p1=int(rng.integers(0, 2)),
+                            c2=c2,
+                            p2=int(rng.integers(0, 2)),
+                        )
+                    )
+
     for i in range(n):
         gates.append(Gate(target=ans_wires[i], c1=slot_data[real_slot][i], p1=0))
         for mon in slot_masks[real_slot][i]:
@@ -669,7 +720,10 @@ def obfuscate_interleaved_cover(
     gates.extend(_emit_closing_scramble(non_answer, list(range(total_wires)), 2 * len(non_answer), rng))
 
     return ObfuscatedCircuit(
-        name=f"interleaved_{interleave_mode}_p{n_copies}_c{coupling_per_unit}_d{mask_degree}_w{total_wires}",
+        name=(
+            f"interleaved_{interleave_mode}_p{n_copies}_c{coupling_per_unit}"
+            f"_k{mask_count}_r{mask_refresh_interval}_d{mask_degree}_w{total_wires}"
+        ),
         circuit=Circuit(n_wires=total_wires, gates=gates),
         n_logical=n,
         answer_slice=slice(n, 2 * n),
@@ -677,6 +731,7 @@ def obfuscate_interleaved_cover(
             "construction": f"interleaved_{interleave_mode}",
             "interleave_mode": interleave_mode,
             "coupling_per_unit": coupling_per_unit if interleave_mode == "unit_coupled" else 0,
+            "mask_refresh_interval": mask_refresh_interval,
             "width": total_wires,
             "band_wires": b_wires,
             "mask_degree": mask_degree,

@@ -128,8 +128,11 @@ def generate_plots(results_dir: Path) -> list[Path]:
         exp4 = data["exp4_local_window"]
         w_rows = exp4["width_illusion"]
         c_rows = exp4["coupling_frontier"]
+        t_rows = exp4.get("tail_closing", [])
 
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2), dpi=160)
+        n_panels = 3 if t_rows else 2
+        fig, axes = plt.subplots(1, n_panels, figsize=(6.2 * n_panels, 5.2), dpi=160)
+        ax1, ax2 = axes[0], axes[1]
 
         # Panel A: Width Illusion (global M(W,3) vs local k_cone & recovery)
         widths = sorted({int(r["width"]) for r in w_rows})
@@ -138,37 +141,22 @@ def generate_plots(results_dir: Path) -> list[Path]:
         cone_rec = [100.0 * float(np.mean([r["cone_recovery_rate"] for r in w_rows if r["width"] == w])) for w in widths]
         win_rec = [100.0 * float(np.mean([r["win_recovery_rate"] for r in w_rows if r["width"] == w])) for w in widths]
 
-        ax1.plot(widths, win_ks, "s--", color="#ff7f0e", linewidth=2, label="Naive window active wires ($k_{win}$)")
-        ax1.plot(widths, cone_ks, "o-", color="#d62728", linewidth=2.4, label="Backward dependency cone ($k_{cone}$)")
-        ax1.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Attacker cubic budget ($k_{max}=24$)")
+        ax1.plot(widths, win_ks, "s--", color="#ff7f0e", linewidth=2, label="Naive window ($k_{win}$)")
+        ax1.plot(widths, cone_ks, "o-", color="#d62728", linewidth=2.4, label="Dependency cone ($k_{cone}$)")
+        ax1.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Cubic budget ($k_{max}=24$)")
         ax1.set_xlabel("Global Circuit Width $W$ (wires)")
         ax1.set_ylabel("Median Local Active Wires ($k$)")
-        ax1.set_title("A. Width Illusion on Degree-3 Masks ($n=16$)")
+        ax1.set_title("A. Width Paradox ($n=16$, deg-3)")
         ax1.grid(True, alpha=0.25)
 
         ax1b = ax1.twinx()
-        ax1b.bar(
-            [w - 4 for w in widths],
-            win_rec,
-            width=7,
-            alpha=0.22,
-            color="#ff7f0e",
-            label="Window cubic recovery (%)",
-        )
-        ax1b.bar(
-            [w + 4 for w in widths],
-            cone_rec,
-            width=7,
-            alpha=0.28,
-            color="#d62728",
-            label="Cone cubic recovery (%)",
-        )
+        ax1b.bar([w - 4 for w in widths], win_rec, width=7, alpha=0.22, color="#ff7f0e", label="Window rec (%)")
+        ax1b.bar([w + 4 for w in widths], cone_rec, width=7, alpha=0.28, color="#d62728", label="Cone rec (%)")
         ax1b.set_ylabel("Deeper Births Recovered (%)")
         ax1b.set_ylim(0, 105)
-
         h1, l1 = ax1.get_legend_handles_labels()
         h2, l2 = ax1b.get_legend_handles_labels()
-        ax1.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8, frameon=True)
+        ax1.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.5, frameon=True)
 
         # Panel B: Parallel Cover & Coupling Frontier (P=4, mask_d3)
         c_order = [
@@ -192,22 +180,56 @@ def generate_plots(results_dir: Path) -> list[Path]:
 
         ax2.plot(cx, c_win_k, "s--", color="#ff7f0e", linewidth=2, label="$k_{win}$ (naive window)")
         ax2.plot(cx, c_cone_k, "o-", color="#1f77b4", linewidth=2.4, label="$k_{cone}$ (dependency slice)")
-        ax2.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Attacker cubic budget ($k_{max}=24$)")
+        ax2.axhline(24, color="#555555", linestyle=":", linewidth=1.4, label="Cubic budget ($k_{max}=24$)")
         ax2.set_xticks(cx)
-        ax2.set_xticklabels(c_labels, rotation=22, ha="right")
+        ax2.set_xticklabels(c_labels, rotation=24, ha="right", fontsize=8.5)
         ax2.set_ylabel("Median Active Wires ($k$)")
-        ax2.set_title("B. Parallel Cover ($P=4$, deg-3): Interleaving vs. Coupling")
+        ax2.set_title("B. Parallel Cover ($P=4$): Interleaving vs. Coupling")
         ax2.grid(True, alpha=0.25)
 
         ax2b = ax2.twinx()
-        ax2b.bar(cx - 0.16, c_win_rec, width=0.3, alpha=0.25, color="#ff7f0e", label="Window recovery (%)")
-        ax2b.bar(cx + 0.16, c_cone_rec, width=0.3, alpha=0.30, color="#1f77b4", label="Cone recovery (%)")
+        ax2b.bar(cx - 0.16, c_win_rec, width=0.3, alpha=0.25, color="#ff7f0e", label="Window rec (%)")
+        ax2b.bar(cx + 0.16, c_cone_rec, width=0.3, alpha=0.30, color="#1f77b4", label="Cone rec (%)")
         ax2b.set_ylabel("Deeper Births Recovered (%)")
         ax2b.set_ylim(0, 105)
-
         h3, l3 = ax2.get_legend_handles_labels()
         h4, l4 = ax2b.get_legend_handles_labels()
-        ax2.legend(h3 + h4, l3 + l4, loc="upper left", fontsize=8, frameon=True)
+        ax2.legend(h3 + h4, l3 + l4, loc="upper left", fontsize=7.5, frameon=True)
+
+        # Panel C: Exp 4C — Dynamic Mask Rotation Trap vs K=2 Multi-Mask
+        if t_rows:
+            ax3 = axes[2]
+            # Compare baseline coupled_c2_k1 (from 4B) alongside all 4C configs
+            base_c2 = [r for r in c_rows if r["label"] == "unit_coupled_c2"]
+            p_specs = [
+                ("c2_k1\n(static)", base_c2),
+                ("c2_k1\n(rot r=6)", [r for r in t_rows if r["label"] == "coupled_c2_k1_r6"]),
+                ("d3_k2\n(P=1)", [r for r in t_rows if r["label"] == "d3_k2_p1"]),
+                ("c2_k2\n(static)", [r for r in t_rows if r["label"] == "coupled_c2_k2_r0"]),
+                ("c2_k2\n(rot r=6)", [r for r in t_rows if r["label"] == "coupled_c2_k2_r6"]),
+            ]
+            px = np.arange(len(p_specs))
+            p_cone_k = [float(np.mean([r["cone_median_max_k"] for r in rs])) for _, rs in p_specs]
+            p_cone_rec = [100.0 * float(np.mean([r["cone_recovery_rate"] for r in rs])) for _, rs in p_specs]
+            bar_colors = ["#2ca02c", "#d62728", "#9467bd", "#2ca02c", "#d62728"]
+
+            ax3.bar(px, p_cone_rec, width=0.52, color=bar_colors, alpha=0.72, label="Cone cubic recovery (%)")
+            for idx_p, val in enumerate(p_cone_rec):
+                ax3.text(idx_p, val + 1.5, f"{val:.1f}%", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+            ax3.set_xticks(px)
+            ax3.set_xticklabels([name for name, _ in p_specs], fontsize=8.5)
+            ax3.set_ylabel("Deeper Births Recovered (%)")
+            ax3.set_ylim(0, 52)
+            ax3.set_title("C. Mask-Rotation Side-Channel Trap (Exp 4C)")
+            ax3.grid(axis="y", alpha=0.25)
+
+            ax3b = ax3.twinx()
+            ax3b.plot(px, p_cone_k, "o-", color="#111111", linewidth=2, label="$k_{cone}$ (wires)")
+            ax3b.set_ylabel("Median $k_{cone}$ (wires)")
+            ax3b.set_ylim(12, 26)
+            h5, l5 = ax3.get_legend_handles_labels()
+            h6, l6 = ax3b.get_legend_handles_labels()
+            ax3.legend(h5 + h6, l5 + l6, loc="upper right", fontsize=7.5, frameon=True)
 
         fig.tight_layout()
         p4 = results_dir / "fig4_local_window_vs_width.png"

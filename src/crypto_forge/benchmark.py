@@ -357,6 +357,79 @@ def run_exp4_local_window_scaling(
     return {"width_illusion": width_rows, "coupling_frontier": coupling_rows}
 
 
+def run_exp4c_tail_closing(
+    n_wires: int = 16,
+    n_gates: int = 36,
+    seeds: tuple[int, ...] = (101, 202, 303),
+    max_k: int = 24,
+    max_windows: int = 60,
+) -> list[dict[str, Any]]:
+    """Experiment 4C: Testing whether dynamic mask rotation and/or K=2 cubic multi-masks
+    close the residual 3-7% dependency-cone recovery tail observed in Experiment 4B.
+    """
+    rows: list[dict[str, Any]] = []
+    for seed in seeds:
+        secret = random_reversible_circuit(n_wires, n_gates, seed=seed)
+        configs = [
+            # (label, n_copies, mask_count, mode, coupling, refresh_interval)
+            ("d3_k2_p1", 1, 2, "whole_fire", 0, 0),
+            ("coupled_c2_k1_r6", 4, 1, "unit_coupled", 2, 6),
+            ("coupled_c2_k2_r0", 4, 2, "unit_coupled", 2, 0),
+            ("coupled_c2_k2_r6", 4, 2, "unit_coupled", 2, 6),
+        ]
+        for label, n_copies, k_cnt, mode_name, coup, refresh in configs:
+            if n_copies == 1:
+                obf = obfuscate_masked_band(
+                    secret,
+                    mask_degree=3,
+                    mask_count=k_cnt,
+                    band_wires=36,
+                    seed=seed + 900,
+                )
+            else:
+                obf = obfuscate_interleaved_cover(
+                    secret,
+                    n_copies=n_copies,
+                    mask_degree=3,
+                    mask_count=k_cnt,
+                    interleave_mode=mode_name,
+                    coupling_per_unit=coup,
+                    mask_refresh_interval=refresh,
+                    seed=seed + 900 + k_cnt * 10 + refresh,
+                )
+            verify_honest_slice_contract(secret, obf, seed=seed + 199)
+            rw = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="window", max_k=max_k, seed=seed + 6000
+            )
+            rc = run_local_window_attack(
+                secret, obf, degree=3, window_len=44, max_windows=max_windows, mode="cone", max_k=max_k, seed=seed + 6000
+            )
+            rows.append(
+                {
+                    "seed": seed,
+                    "label": label,
+                    "parallel_copies": n_copies,
+                    "mask_count": k_cnt,
+                    "coupling_per_unit": coup,
+                    "mask_refresh_interval": refresh,
+                    "width": obf.circuit.n_wires,
+                    "gates": len(obf.circuit),
+                    "gate_overhead": round(len(obf.circuit) / len(secret), 2),
+                    "deeper_births": rc.deeper_births,
+                    "win_median_k": rw.median_max_cone_k,
+                    "win_recovery_rate": round(rw.recovery_rate, 4),
+                    "cone_median_max_k": rc.median_max_cone_k,
+                    "cone_p90_k": rc.p90_k,
+                    "cone_exceeded_frac": round(
+                        rc.subsets_exceeded_budget / max(1, rc.subsets_within_budget + rc.subsets_exceeded_budget), 4
+                    ),
+                    "cone_recovery_rate": round(rc.recovery_rate, 4),
+                    "cone_sec": rc.elapsed_sec,
+                }
+            )
+    return rows
+
+
 def run_all_benchmarks(out_dir: Path) -> dict[str, Any]:
     """Run all four benchmark suites and persist JSON + CSV artifacts in `out_dir`."""
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -77,3 +77,27 @@ def test_local_window_saturation_guard() -> None:
     obf = obfuscate_masked_band(secret, mask_degree=3, mask_count=1, band_wires=16, seed=6)
     with pytest.raises(ValueError, match="saturates"):
         run_local_window_attack(secret, obf, degree=3, max_k=14)
+
+
+@pytest.mark.parametrize("mask_count", [1, 2])
+@pytest.mark.parametrize("refresh_interval", [0, 4])
+def test_dynamic_mask_rotation_and_multimask_preserve_honest_slice(
+    mask_count: int, refresh_interval: int
+) -> None:
+    """Dynamic add-new-then-remove-old mask rotation and K=2 cubic masks preserve C(x)."""
+    secret = random_reversible_circuit(n_wires=8, n_gates=14, seed=41)
+    x = random_bitsliced_inputs(8, 1024, seed=43)
+    expected = secret.eval_bitsliced(x)
+
+    obf = obfuscate_interleaved_cover(
+        secret,
+        n_copies=2,
+        mask_degree=3,
+        mask_count=mask_count,
+        interleave_mode="unit_coupled",
+        coupling_per_unit=2,
+        mask_refresh_interval=refresh_interval,
+        seed=59 + mask_count + refresh_interval,
+    )
+    assert all(g.num_controls <= 2 for g in obf.circuit.gates)
+    assert np.array_equal(obf.eval_honest(x), expected)

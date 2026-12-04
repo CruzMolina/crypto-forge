@@ -2,7 +2,7 @@
 
 ## Motivation
 
-Recent discussion around non-lattice reversible-circuit obfuscation (Canetti–Chamon–Mucciolo–Ruckenstein Local Mixing, and Vitalik's width-based / "bigkey" + parallel-cover-work intuition) asks whether scaling global circuit width $W$ and nonlinear mask degree $r$ pushes algebraic tensor-power attacks past practical compute budgets ($O(\binom{W}{d}^3) = O(W^{3d})$).
+Recent discussion around non-lattice reversible-circuit obfuscation (Canetti–Chamon–Mucciolo–Ruckenstein Local Mixing, and [Vitalik's "bigkey" / width-based obfuscation & parallel-cover-work post](https://ethresear.ch/t/some-non-consensus-optimistic-predictions-on-the-future-of-fhe-and-obfuscation-given-recent-lattice-news/26316)) asks whether scaling global circuit width $W$ and nonlinear mask degree $r$ pushes algebraic tensor-power attacks past practical compute budgets ($O(\binom{W}{d}^3) = O(W^{3d})$).
 
 To test these intuitions quantitatively, we built an open-source, deterministic Python/NumPy/PySAT harness (`crypto-forge`) implementing 4 reversible obfuscators (all verified on the honest slice $\mathcal{G}(x, 0^{W-n})|_{\text{ans}} = C(x)$) and 5 automated attacks:
 1. Direct + degree-1 $\mathbb{F}_2$ affine cut census,
@@ -44,6 +44,8 @@ That turned out to be a **benchmarking mirage** caused by window-cap dilution (`
 | `coupled_c2_k1_r6` ($K=1$, `r=6` rot) | `10,458` (`291×`) | **`15/54` (`27.8%`)** | **`14/54` (`25.9%`, 6/6)** | **`65.3%`** (med `k=35.8`) | `27.8 s` | `0/54` (`0.0%`) |
 | `coupled_c2_k2_r0` ($K=2$, static) | `16,948` (`471×`) | `3/54` (`5.6%`) | **`13/54` (`24.1%`, 5/6)** | `82.4%` (med `k=37.8`) | **`22.1 s`** | `0/54` (`0.0%`) |
 | `coupled_c2_k2_r6` ($K=2$, `r=6` rot) | `24,638` (`684×`) | `2/54` (`3.7%`) | **`9/54` (`16.7%`, 6/6)** | **`70.2%`** (med `k=36.0`) | `56.6 s` | `1/54` (`1.9%`) |
+
+![Active-Wire Local-Window & Dependency-Cone Scaling](https://raw.githubusercontent.com/CruzMolina/crypto-forge/main/results/fig4_local_window_vs_width.png)
 
 **Two core mechanisms:**
 1. **Median cone expansion is not security — worst-case *minimum* cone expansion is security.** At $L = 96$, `65–82%` of cones exceed $k_{\max} = 24$ (which actually makes the attack **3.5–4× faster** than $L = 44$ because oversized cones are skipped in microseconds!), yet the remaining `18–35%` tail of smaller cones breaks `17–33%` of hidden births across `5/6–6/6` seeds — even at `684×` gate overhead.

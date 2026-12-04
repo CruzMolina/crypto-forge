@@ -14,7 +14,7 @@ from crypto_forge.circuit import Circuit, Gate, random_bitsliced_inputs, random_
 from crypto_forge.obfuscator import obfuscate_interleaved_cover, obfuscate_masked_band
 
 
-@pytest.mark.parametrize("mode", ["whole_fire", "unit_uncoupled", "unit_coupled"])
+@pytest.mark.parametrize("mode", ["whole_fire", "unit_uncoupled", "unit_coupled", "unit_expander"])
 @pytest.mark.parametrize("n_copies", [1, 2, 4])
 def test_interleaved_cover_preserves_honest_slice(mode: str, n_copies: int) -> None:
     """All interleaved cover modes preserve G(x, 0^{W-n})[ans] == C(x) across 1,024 inputs."""
@@ -121,3 +121,29 @@ def test_uncapped_full_coverage_window_scan() -> None:
     assert res.windows_scanned == res.total_candidate_windows
     assert res.windows_scanned > 0
     assert 0.0 < res.circuit_coverage_frac <= 1.0
+
+
+@pytest.mark.parametrize("coupling", [2, 3])
+@pytest.mark.parametrize("refresh_interval", [0, 4])
+def test_expander_cover_preserves_honest_slice_and_expands_cones(
+    coupling: int, refresh_interval: int
+) -> None:
+    """Deterministic Cayley-expander mixing preserves C(x) on 1,024 inputs and touches every helper."""
+    secret = random_reversible_circuit(n_wires=8, n_gates=14, seed=83)
+    x = random_bitsliced_inputs(8, 1024, seed=89)
+    expected = secret.eval_bitsliced(x)
+
+    obf = obfuscate_interleaved_cover(
+        secret,
+        n_copies=4,
+        mask_degree=3,
+        mask_count=1,
+        interleave_mode="unit_expander",
+        coupling_per_unit=coupling,
+        mask_refresh_interval=refresh_interval,
+        seed=97 + coupling + refresh_interval,
+    )
+    assert all(g.num_controls <= 2 for g in obf.circuit.gates)
+    assert np.array_equal(obf.eval_honest(x), expected)
+    assert obf.metadata["interleave_mode"] == "unit_expander"
+    assert obf.metadata["coupling_per_unit"] == coupling

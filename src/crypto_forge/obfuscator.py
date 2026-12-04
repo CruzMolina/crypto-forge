@@ -7,6 +7,7 @@ while using only 0-, 1-, and 2-control reversible gates.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -529,6 +530,71 @@ def obfuscate_parallel_cover(
     )
 
 
+class _ExpanderMixer:
+    """Deterministic Cayley-expander mixing schedule on a compact shared dirty-helper bank.
+
+    Eliminates both coupon-collector holes (every `m = len(growing)` steps updates every helper
+    wire exactly once) and birthday collisions on external controls (cycles through a coprime-
+    stride permutation of `external_sources`).
+
+    On each step `t`:
+      - `target = growing[t % m]`
+      - `c1 = growing[(t + hop) % m]` where `hop` cycles through odd strides coprime to `m`,
+        inducing a low-diameter Cayley expander on `Z_m`
+      - `c2 = external_sources[ext_pos % E]` advancing with a stride coprime to `E`
+    """
+
+    def __init__(
+        self,
+        growing: Sequence[int],
+        external_sources: Sequence[int],
+        rng: np.random.Generator,
+    ) -> None:
+        self.growing = list(growing)
+        self.m = len(self.growing)
+        if self.m < 3:
+            raise ValueError(f"expander helper bank requires at least 3 wires, got {self.m}")
+        # Fixed permutation of external sources (data + serving) seeded once per obfuscation.
+        perm = rng.permutation(len(external_sources))
+        self.ext = [int(external_sources[int(i)]) for i in perm]
+        self.e_len = len(self.ext)
+        if self.e_len < 1:
+            raise ValueError("expander mixer requires at least 1 external source wire")
+        # Odd coprime Cayley-graph hops on Z_m (for m=8: [1, 3, 5, 7], diameter 2).
+        self.hops = [h for h in range(1, self.m) if math.gcd(h, self.m) == 1]
+        # Choose an external stride near E // 3 coprime to E so consecutive injections spread
+        # across all parallel slots and serving wires without repeating for E steps.
+        cand = max(1, self.e_len // 3)
+        while math.gcd(cand, self.e_len) != 1:
+            cand += 1
+        self.ext_stride = cand
+        self.step = 0
+        self.ext_cursor = 0
+        self.rng = rng
+
+    def emit(self, count: int) -> list[Gate]:
+        gates: list[Gate] = []
+        for _ in range(count):
+            sweep = self.step // self.m
+            pos = self.step % self.m
+            hop = self.hops[sweep % len(self.hops)]
+            t_h = self.growing[pos]
+            c1 = self.growing[(pos + hop) % self.m]
+            c2 = self.ext[self.ext_cursor % self.e_len]
+            gates.append(
+                Gate(
+                    target=t_h,
+                    c1=c1,
+                    p1=int(self.rng.integers(0, 2)),
+                    c2=c2,
+                    p2=int(self.rng.integers(0, 2)),
+                )
+            )
+            self.step += 1
+            self.ext_cursor += self.ext_stride
+        return gates
+
+
 def obfuscate_interleaved_cover(
     secret: Circuit,
     n_copies: int = 4,
@@ -549,15 +615,18 @@ def obfuscate_interleaved_cover(
       fires, but gives each slot its own disjoint helper sub-pool (blows up `k_win` while
       leaving target backward dependency cones `k_cone` uncoupled).
     - `"unit_coupled"`: interleaves atomic MCT units across all `P` parallel fires using ONE
-      shared dirty-helper pool AND injects `coupling_per_unit` cross-slot nonlinear Toffolis
-      writing into the shared helper pool between atomic units (100% functionality-preserving
-      because dirty helpers are restored by every Barenco Lemma 7.2 unit, while forcing
-      target backward dependency cones `k_cone` to entangle across slots).
+      shared dirty-helper pool AND injects `coupling_per_unit` random cross-slot nonlinear
+      Toffolis writing into the shared helper pool between atomic units (100% functionality-
+      preserving because dirty helpers are restored by every Barenco Lemma 7.2 unit).
+    - `"unit_expander"`: replaces random coupling with a deterministic Cayley-expander mixing
+      schedule (`_ExpanderMixer`) on a compact shared dirty-helper bank (`m = 2*mask_degree + 2`),
+      eliminating coupon-collector holes and external-wire birthday collisions to push the
+      worst-case *minimum* backward dependency cone above the attacker's algebraic budget.
     - `mask_refresh_interval > 0`: every `mask_refresh_interval` logical steps, rotates every
       slot's active masks via add-new-then-remove-old (`w ^= prod(m_new)`, then `w ^= prod(m_old)`)
       so no logical carrier is ever unmasked in the clear while refreshing algebraic support.
     """
-    if interleave_mode not in {"whole_fire", "unit_uncoupled", "unit_coupled"}:
+    if interleave_mode not in {"whole_fire", "unit_uncoupled", "unit_coupled", "unit_expander"}:
         raise ValueError(f"unknown interleave_mode: {interleave_mode}")
     if n_copies < 1:
         raise ValueError("n_copies must be >= 1")
@@ -578,6 +647,10 @@ def obfuscate_interleaved_cover(
     if interleave_mode == "unit_uncoupled":
         n_serving = max(n_copies * (mask_degree + 3), n)
         n_growing = n_copies * min_helpers_per_slot
+    elif interleave_mode == "unit_expander":
+        n_serving = max(n_copies * (mask_degree + 3), n)
+        # Compact shared helper bank (m = 8 for deg-3) so 1 full Cayley sweep finishes in 8 gates.
+        n_growing = max(min_helpers_per_slot + 2, 2 * mask_degree + 2)
     else:
         n_serving = max(n_copies * (mask_degree + 3), n)
         # Keep shared helper pool compact enough that parallel slots genuinely overlap on helpers
@@ -624,7 +697,36 @@ def obfuscate_interleaved_cover(
 
     gates.extend(_emit_closing_scramble(input_wires, list(range(total_wires)), 2 * n, rng))
 
-    all_active_sources = [w for s in range(n_copies) for w in slot_data[s]] + serving + growing
+    external_sources = [w for s in range(n_copies) for w in slot_data[s]] + serving
+    all_active_sources = external_sources + growing
+    expander = _ExpanderMixer(growing, external_sources, rng) if interleave_mode == "unit_expander" else None
+    if expander is not None:
+        # Warm up two deterministic Cayley-expander sweeps before the first logical fire so even
+        # the very first window sees full worst-case helper entanglement.
+        gates.extend(expander.emit(2 * len(growing)))
+
+    def _emit_coupling() -> None:
+        if coupling_per_unit <= 0:
+            return
+        if expander is not None:
+            gates.extend(expander.emit(coupling_per_unit))
+        elif interleave_mode == "unit_coupled":
+            for _ in range(coupling_per_unit):
+                t_h = int(rng.choice(growing))
+                while True:
+                    c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
+                    c1, c2 = int(c1), int(c2)
+                    if c1 != t_h and c2 != t_h:
+                        break
+                gates.append(
+                    Gate(
+                        target=t_h,
+                        c1=c1,
+                        p1=int(rng.integers(0, 2)),
+                        c2=c2,
+                        p2=int(rng.integers(0, 2)),
+                    )
+                )
 
     for step in range(n_gates):
         order = [int(x) for x in rng.permutation(n_copies)]
@@ -643,23 +745,7 @@ def obfuscate_interleaved_cover(
                 for s in order:
                     if u_idx < len(slot_units[s]):
                         gates.extend(slot_units[s][u_idx])
-                        if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
-                            for _ in range(coupling_per_unit):
-                                t_h = int(rng.choice(growing))
-                                while True:
-                                    c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
-                                    c1, c2 = int(c1), int(c2)
-                                    if c1 != t_h and c2 != t_h:
-                                        break
-                                gates.append(
-                                    Gate(
-                                        target=t_h,
-                                        c1=c1,
-                                        p1=int(rng.integers(0, 2)),
-                                        c2=c2,
-                                        p2=int(rng.integers(0, 2)),
-                                    )
-                                )
+                        _emit_coupling()
 
         # Optional dynamic mask rotation (two-phase add-new-then-remove-old, shuffled across all
         # slots/wires with full cross-slot coupling so no carrier is ever unmasked in the clear).
@@ -692,27 +778,11 @@ def obfuscate_interleaved_cover(
                         old_refresh_units.append(emit_mct_dirty(slot_data[s][i], ctrls, picked))
                     slot_masks[s][i] = new_mons
             # Shuffle all Phase-1 units across slots/wires, then all Phase-2 units across slots/wires,
-            # injecting `coupling_per_unit` cross-slot Toffolis after every refresh unit.
+            # injecting coupling after every refresh unit.
             for phase_units in (new_refresh_units, old_refresh_units):
                 for u_idx in rng.permutation(len(phase_units)):
                     gates.extend(phase_units[int(u_idx)])
-                    if interleave_mode == "unit_coupled" and coupling_per_unit > 0:
-                        for _ in range(coupling_per_unit):
-                            t_h = int(rng.choice(growing))
-                            while True:
-                                c1, c2 = rng.choice(all_active_sources, size=2, replace=False)
-                                c1, c2 = int(c1), int(c2)
-                                if c1 != t_h and c2 != t_h:
-                                    break
-                            gates.append(
-                                Gate(
-                                    target=t_h,
-                                    c1=c1,
-                                    p1=int(rng.integers(0, 2)),
-                                    c2=c2,
-                                    p2=int(rng.integers(0, 2)),
-                                )
-                            )
+                    _emit_coupling()
 
     for i in range(n):
         gates.append(Gate(target=ans_wires[i], c1=slot_data[real_slot][i], p1=0))
@@ -736,7 +806,7 @@ def obfuscate_interleaved_cover(
         metadata={
             "construction": f"interleaved_{interleave_mode}",
             "interleave_mode": interleave_mode,
-            "coupling_per_unit": coupling_per_unit if interleave_mode == "unit_coupled" else 0,
+            "coupling_per_unit": coupling_per_unit if interleave_mode in {"unit_coupled", "unit_expander"} else 0,
             "mask_refresh_interval": mask_refresh_interval,
             "width": total_wires,
             "band_wires": b_wires,

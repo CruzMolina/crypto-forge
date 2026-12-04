@@ -301,4 +301,132 @@ def generate_plots(results_dir: Path) -> list[Path]:
         plt.close(fig)
         saved.append(p4)
 
+    # --- Figure 5: Exp 5 Deterministic Cayley-Expander Mixing vs. Random Coupling ---
+    exp5 = data.get("exp5_expander_defense")
+    if exp5 and exp5.get("stride_L") and exp4 and exp4.get("full_coverage_stress"):
+        fc_rows = exp4["full_coverage_stress"]
+        e5a = exp5["stride_L"]
+        e5b = exp5.get("stride_half_L", [])
+
+        fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.4))
+
+        # Panel A: Controlled ablation at stride = L (Random c=2 vs Expander e=2,3,4 & rot r=6)
+        ax1 = axes[0]
+        specs_a = [
+            ("Random c=2\n(184x)", fc_rows, "unit_coupled_c2"),
+            ("Expander e=2\n(184x)", e5a, "expander_e2_k1_r0"),
+            ("Expander e=3\n(200x)", e5a, "expander_e3_k1_r0"),
+            ("Expander e=4\n(216x)", e5a, "expander_e4_k1_r0"),
+            ("Expander e=3\nrot r=6 (324x)", e5a, "expander_e3_k1_r6"),
+        ]
+        xa = np.arange(len(specs_a))
+        w = 0.34
+        rec44, rec96, over96 = [], [], []
+        for _, src_rows, lbl in specs_a:
+            s44 = [r for r in src_rows if r["label"] == lbl and r["window_len"] == 44]
+            s96 = [r for r in src_rows if r["label"] == lbl and r["window_len"] == 96]
+            rec44.append(100.0 * sum(r["cone_recovered_births"] for r in s44) / max(1, sum(r["deeper_births"] for r in s44)))
+            rec96.append(100.0 * sum(r["cone_recovered_births"] for r in s96) / max(1, sum(r["deeper_births"] for r in s96)))
+            over96.append(100.0 * float(np.mean([r["cone_exceeded_frac"] for r in s96])))
+
+        b1 = ax1.bar(xa - w / 2, rec44, width=w, color="#1f77b4", alpha=0.82, label="L=44 recovery (%)")
+        b2 = ax1.bar(xa + w / 2, rec96, width=w, color="#d62728", alpha=0.82, label="L=96 recovery (%)")
+        for bars in (b1, b2):
+            for bar in bars:
+                h_val = bar.get_height()
+                ax1.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    h_val + 0.8,
+                    f"{h_val:.1f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.2,
+                    fontweight="bold",
+                )
+        ax1.set_xticks(xa)
+        ax1.set_xticklabels([s[0] for s in specs_a], fontsize=7.8)
+        ax1.set_ylabel("Deeper Births Recovered (%, 6 seeds, N=54)")
+        ax1.set_ylim(0, 44)
+        ax1.set_title("A. Random vs. Expander Mixing (stride = L)")
+        ax1.grid(axis="y", alpha=0.25)
+
+        ax1b = ax1.twinx()
+        ax1b.plot(xa, over96, "s--", color="#111111", linewidth=1.8, markersize=5, label="Cones > k_max at L=96 (%)")
+        ax1b.set_ylabel("Cones Exceeding $k_{max}=24$ at $L=96$ (%)")
+        ax1b.set_ylim(60, 102)
+        h1, l1 = ax1.get_legend_handles_labels()
+        h2, l2 = ax1b.get_legend_handles_labels()
+        ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.2, frameon=True)
+
+        # Panel B: Non-overlapping (stride = L) vs Overlapping (stride = L/2) worst-case recovery & min_k
+        ax2 = axes[1]
+        exp_labels = [
+            ("e=2, r=0\n(184x)", "expander_e2_k1_r0"),
+            ("e=3, r=0\n(200x)", "expander_e3_k1_r0"),
+            ("e=4, r=0\n(216x)", "expander_e4_k1_r0"),
+            ("e=3, r=6\n(324x)", "expander_e3_k1_r6"),
+        ]
+        xb = np.arange(len(exp_labels))
+        best_nonov, best_ov, min_ks = [], [], []
+        for _, lbl in exp_labels:
+            # Peak recovery across L in {44, 96, 160}
+            p_nonov = max(
+                100.0
+                * sum(r["cone_recovered_births"] for r in e5a if r["label"] == lbl and r["window_len"] == wl)
+                / max(1, sum(r["deeper_births"] for r in e5a if r["label"] == lbl and r["window_len"] == wl))
+                for wl in (44, 96, 160)
+            )
+            p_ov = (
+                max(
+                    100.0
+                    * sum(r["cone_recovered_births"] for r in e5b if r["label"] == lbl and r["window_len"] == wl)
+                    / max(1, sum(r["deeper_births"] for r in e5b if r["label"] == lbl and r["window_len"] == wl))
+                    for wl in (44, 96, 160)
+                )
+                if e5b
+                else 0.0
+            )
+            best_nonov.append(p_nonov)
+            best_ov.append(p_ov)
+            min_ks.append(min(int(r["cone_min_k"]) for r in (e5b or e5a) if r["label"] == lbl))
+
+        b3 = ax2.bar(xb - w / 2, best_nonov, width=w, color="#ff7f0e", alpha=0.82, label="Peak recovery (stride = L)")
+        b4 = ax2.bar(xb + w / 2, best_ov, width=w, color="#9467bd", alpha=0.85, label="Peak recovery (stride = L/2)")
+        for bars in (b3, b4):
+            for bar in bars:
+                h_val = bar.get_height()
+                ax2.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    h_val + 0.8,
+                    f"{h_val:.1f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.5,
+                    fontweight="bold",
+                )
+        for idx_b, mk in enumerate(min_ks):
+            ax2.text(
+                idx_b,
+                3.0,
+                f"min k={mk}",
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                color="#111111",
+                bbox={"boxstyle": "round,pad=0.2", "facecolor": "#ffffff", "alpha": 0.88, "edgecolor": "#888888"},
+            )
+        ax2.set_xticks(xb)
+        ax2.set_xticklabels([s[0] for s in exp_labels], fontsize=8.0)
+        ax2.set_ylabel("Peak Adaptive-L Recovery Across L ∈ {44, 96, 160} (%)")
+        ax2.set_ylim(0, 50)
+        ax2.set_title("B. Overlapping Scan & Persistent min $k_{cone}$ Floor")
+        ax2.grid(axis="y", alpha=0.25)
+        ax2.legend(loc="upper right", fontsize=7.5, frameon=True)
+
+        fig.tight_layout()
+        p5 = results_dir / "fig5_expander_vs_random_cones.png"
+        fig.savefig(p5)
+        plt.close(fig)
+        saved.append(p5)
+
     return saved

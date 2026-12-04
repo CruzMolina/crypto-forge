@@ -135,7 +135,42 @@ All runs use $n = 16$ logical inputs ($2^{16} = 65{,}536 \gg M(k_{\max}, 3) = 2{
      - `coupled_c2_k2_r6` (`684×` gates): **`9/54` (`16.7%`, 6/6 seeds)** in **`56.62 s`** — not a single seed survived!
 4. **Why random coupling & per-wire mask rotation fail — and the exact construction requirement:**
    - **Per-wire mask rotation degrades cone expansion:** Even with two-phase cross-slot shuffled rotation (`r = 6`), adding refresh gadgets *shrinks* $k_{\text{cone}}$ (`19.2 → 17.2` at $L = 44$) and *reduces* the fraction of cones exceeding $k_{\max}$ at $L = 96$ (`77.5% → 65.3%` for $K = 1$; `82.4% → 70.2%` for $K = 2$), because isolated `w ^= prod(m)` units touch only 5 wires.
-   - **Median cone width is a mirage; worst-case *minimum* cone expansion is security.** Random cross-slot helper coupling pushes the *median* cone to `38` wires at $L = 96$, yet leaves an `18–35%` tail of $\le 24$-wire cones that leaks `17–33%` of hidden births. Defeating adaptive-$L$ dependency-cone slicing requires **deterministic worst-case expansion** (e.g. an expander-graph mixing schedule ensuring *every* window's minimum cone exceeds $k_{\max}$), with any mask refresh algebraically fused inside that wide mixing layer rather than emitted as per-wire gadgets.
+   - **Median cone width is a mirage; worst-case *minimum* cone expansion is security.** Random cross-slot helper coupling pushes the *median* cone to `38` wires at $L = 96$, yet leaves an `18–35%` tail of $\le 24$-wire cones that leaks `17–33%` of hidden births.
+
+---
+
+## Experiment 5: Deterministic Cayley-Expander Mixing & Why Dirty-Ancilla Mixing Alone Cannot Close the Tail
+
+To test whether replacing random helper coupling (`unit_coupled`) with **deterministic worst-case expander mixing** on the shared dirty-helper bank (`unit_expander`, `_ExpanderMixer`) closes the small-cone tail, we built a deterministic Cayley-expander scheduler on a compact $m = 8$ shared dirty-helper bank (`growing`), where every $m = 8$ coupling gates touches every helper wire once (zero coupon-collector holes), couples it to an odd coprime Cayley neighbor (`hops ∈ {1, 3, 5, 7}`, diameter 2 on $\mathbb{Z}_8$), and injects a distinct external wire from `slot_data ∪ serving` via a coprime stride (zero birthday collisions).
+
+We evaluated 4 expander configurations on the **exact same 6 secret circuits as Exp 4D** ($n = 16$, $|C| = 36$, $N = 54$ deeper births, uncapped `max_windows = None`, $L \in \{44, 96, 160\}$, $k_{\max} = 24$), under both non-overlapping `stride = L` (**Exp 5A**, apples-to-apples with Exp 4D) and a $2\times$ denser overlapping `stride = L/2` scan (**Exp 5B**):
+
+### Experiment 5A (`stride = L`, apples-to-apples with Exp 4D) & 5B (`stride = L/2`, overlapping)
+
+| Construction (`P=4, K=1`) | Gates (Overhead) | $L$ | `min_k` (5A / 5B) | Med $k_{\text{cone}}$ (5A) | Cones $> k_{\max}$ (5A) | **Exp 5A `stride=L` (`x/54`, seeds)** | **Exp 5B `stride=L/2` (`x/54`, seeds)** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `expander_e2_k1_r0` (vs `unit_coupled_c2`) | `6,620` (`184×`) | `44` | `5 / 5` | `22.7` | `9.6%` | `13/54` (`24.1%`, 6/6) | **`23/54` (`42.6%`, 6/6)** |
+| `expander_e2_k1_r0` | `6,620` (`184×`) | `96` | `7 / 7` | `38.9` | **`87.6%`** | **`8/54` (`14.8%`, 3/6)** | `10/54` (`18.5%`, 4/6) |
+| `expander_e2_k1_r0` | `6,620` (`184×`) | `160` | `11 / 7` | `53.2` | `97.3%` | `0/54` (`0.0%`, 0/6) | `1/54` (`1.9%`, 1/6) |
+| `expander_e3_k1_r0` | `7,196` (`200×`) | `44` | `5 / 5` | `24.3` | `18.0%` | `11/54` (`20.4%`, 5/6) | **`15/54` (`27.8%`, 5/6)** |
+| `expander_e3_k1_r0` | `7,196` (`200×`) | `96` | `8 / 5` | `43.0` | **`90.1%`** | **`7/54` (`13.0%`, 2/6)** | `7/54` (`13.0%`, 2/6) |
+| `expander_e3_k1_r0` | `7,196` (`200×`) | `160` | `9 / 9` | `60.2` | `96.6%` | `0/54` (`0.0%`, 0/6) | `0/54` (`0.0%`, 0/6) |
+| `expander_e4_k1_r0` | `7,772` (`216×`) | `44` | `5 / 5` | `26.2` | `28.7%` | `6/54` (`11.1%`, 5/6) | **`12/54` (`22.2%`, 5/6)** |
+| `expander_e4_k1_r0` | `7,772` (`216×`) | `96` | `8 / 7` | `46.8` | **`90.4%`** | `8/54` (`14.8%`, 3/6) | `8/54` (`14.8%`, 3/6) |
+| `expander_e4_k1_r0` | `7,772` (`216×`) | `160` | `9 / 7` | `66.6` | `97.2%` | `0/54` (`0.0%`, 0/6) | `0/54` (`0.0%`, 0/6) |
+| `expander_e3_k1_r6` (`r=6` rot) | `11,676` (`324×`) | `44` | `5 / 5` | `24.8` | `22.5%` | `7/54` (`13.0%`, 5/6) | **`15/54` (`27.8%`, 6/6)** |
+| `expander_e3_k1_r6` (`r=6` rot) | `11,676` (`324×`) | `96` | `7 / 7` | `46.5` | **`93.6%`** | **`14/54` (`25.9%`, 5/6)** | **`15/54` (`27.8%`, 6/6)** |
+| `expander_e3_k1_r6` (`r=6` rot) | `11,676` (`324×`) | `160` | `8 / 8` | `65.2` | `97.6%` | `0/54` (`0.0%`, 0/6) | `0/54` (`0.0%`, 0/6) |
+
+![Deterministic Expander Mixing vs. Random Coupling](fig5_expander_vs_random_cones.png)
+
+### Key Findings from Experiment 5
+1. **Controlled ablation confirms expander scheduling strictly beats random coupling at identical gate count:** Comparing `unit_coupled_c2` (`6,637` gates, `184×`) against `expander_e2_k1_r0` (`6,620` gates, `184×`) at $L = 96$ (`stride = L`), deterministic Cayley-expander mixing raises cone overflow from **`77.5% → 87.6%`** (`90.4%` at `e = 4`) and cuts recovery **more than in half** (`18/54 = 33.3%, 6/6` → `8/54 = 14.8%, 3/6`, and `7/54 = 13.0%, 2/6` at `e = 3`).
+2. **Yet `min_k` stays pinned at `5` across EVERY expander configuration — exposing a deeper structural obstruction:** Even with `90.4–93.6%` of cones exceeding $k_{\max} = 24$ at $L = 96$, the overlapping `stride = L/2` attacker still recovers **`12/54` (`22.2%`, 5/6 seeds) to `23/54` (`42.6%`, 6/6 seeds)** at $L = 44$. Direct inspection of the surviving small cones (`≤ 24` wires) reveals the exact mechanism:
+   - **Left-boundary window truncation + read-only `serving` masks:** Every fire-region small cone still touches `growing` (0 bypasses out of 1,181 cones at $L=44$ and 68 cones at $L=96$ on `expander_e4_k1_r0`, seed 101). Instead, because `extract_target_backward_cones` scans backwards from `end` and stops at `start`, the first 1–2 MCT units immediately after any window's left edge `start` see **zero preceding expander gates inside `[start, end)`**, pinning `min_k = 5–11` regardless of how aggressively `growing` is mixed. Because the `serving` mask wires in that truncated cone are never mutated during fires, they still unmask the target wire at the evaluation cut `end`.
+   - **Why halving the stride doubles recovery:** Cutting `stride` from $L$ to $L/2$ creates **$2\times$ as many left-edge `start` cuts**, landing twice as many real-slot fires right at a window boundary — boosting $L = 44$ recovery by **+36% to +100%** across every single expander configuration (`13/54 → 23/54` at `e = 2`, `6/54 → 12/54` at `e = 4`, `7/54 → 15/54` at `r = 6`) and confirming Exp 4D was a conservative lower bound.
+   - **Per-wire rotation still hurts under expander mixing:** Adding `r = 6` rotation (`expander_e3_k1_r6`, `324×`) **doubles** $L = 96$ recovery from `7/54 (13.0%, 2/6)` back up to **`14/54 (25.9%, 5/6)`** (`15/54 = 27.8%, 6/6` under `stride = L/2`).
+3. **Refined construction requirement:** Mixing *only* the dirty-helper ancilla bank (`growing`) can never eliminate left-boundary cone truncation while the `serving` masks and active `data` carriers remain locally unmaskable. Closing the `min_k` floor requires **full-carrier reversible mixing** — where the active data and mask wires themselves undergo deterministic wide diffusion between logical fires (e.g., an encrypted/homomorphic state permutation or reversible expander layer over `data ∪ serving`), not merely ancilla-only mixing.
 
 ---
 

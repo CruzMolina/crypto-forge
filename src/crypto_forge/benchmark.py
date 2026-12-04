@@ -521,6 +521,111 @@ def run_exp4d_full_coverage_stress(
     return rows
 
 
+def _eval_exp5_task(
+    task: tuple[int, str, int, int, int, int, int, int, int, int],
+) -> dict[str, Any]:
+    """Worker for Experiment 5 (deterministic Cayley-expander mixing vs adaptive-L cone slicing)."""
+    seed, label, n_wires, n_gates, n_copies, k_cnt, coup, refresh, win_len, stride = task
+    secret = random_reversible_circuit(n_wires, n_gates, seed=seed)
+    obf = obfuscate_interleaved_cover(
+        secret,
+        n_copies=n_copies,
+        mask_degree=3,
+        mask_count=k_cnt,
+        interleave_mode="unit_expander",
+        coupling_per_unit=coup,
+        mask_refresh_interval=refresh,
+        seed=seed + 900 + k_cnt * 10 + refresh,
+    )
+    verify_honest_slice_contract(secret, obf, seed=seed + 199)
+    rc = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=win_len,
+        stride=stride,
+        max_windows=None,
+        mode="cone",
+        max_k=24,
+        seed=seed + 7000 + win_len,
+    )
+    return {
+        "seed": seed,
+        "label": label,
+        "window_len": win_len,
+        "stride": stride,
+        "parallel_copies": n_copies,
+        "mask_count": k_cnt,
+        "coupling_per_unit": coup,
+        "mask_refresh_interval": refresh,
+        "width": obf.circuit.n_wires,
+        "gates": len(obf.circuit),
+        "gate_overhead": round(len(obf.circuit) / len(secret), 2),
+        "windows_scanned": rc.windows_scanned,
+        "total_candidate_windows": rc.total_candidate_windows,
+        "circuit_coverage_frac": rc.circuit_coverage_frac,
+        "deeper_births": rc.deeper_births,
+        "cone_recovered_births": rc.recovered_births,
+        "cone_recovery_rate": round(rc.recovery_rate, 4),
+        "cone_min_k": rc.min_k,
+        "cone_median_k": rc.median_k,
+        "cone_median_max_k": rc.median_max_cone_k,
+        "cone_p90_k": rc.p90_k,
+        "cone_exceeded_frac": round(
+            rc.subsets_exceeded_budget / max(1, rc.subsets_within_budget + rc.subsets_exceeded_budget), 4
+        ),
+        "cone_sec": rc.elapsed_sec,
+    }
+
+
+def run_exp5_expander_defense(
+    n_wires: int = 16,
+    n_gates: int = 36,
+    seeds: tuple[int, ...] = (101, 202, 303, 404, 505, 606),
+    window_lens: tuple[int, ...] = (44, 96, 160),
+    overlapping: bool = False,
+    max_workers: int = 6,
+) -> list[dict[str, Any]]:
+    """Experiment 5: Deterministic Cayley-expander mixing vs uncapped adaptive-L cone slicing.
+
+    Uses the exact same 6 secret circuits (`n=16, |C|=36`, `N=54` deeper births) and uncapped
+    `max_windows=None` `L in {44, 96, 160}` scanner as Exp 4D to run a controlled ablation of
+    deterministic expander coupling (`unit_expander`) against random coupling (`unit_coupled`).
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    configs = [
+        # (label, n_copies, mask_count, expander_gates_per_unit, refresh)
+        ("expander_e2_k1_r0", 4, 1, 2, 0),
+        ("expander_e3_k1_r0", 4, 1, 3, 0),
+        ("expander_e4_k1_r0", 4, 1, 4, 0),
+        ("expander_e3_k1_r6", 4, 1, 3, 6),
+    ]
+    tasks = [
+        (
+            seed,
+            label,
+            n_wires,
+            n_gates,
+            n_copies,
+            k_cnt,
+            coup,
+            refresh,
+            win_len,
+            max(1, win_len // 2) if overlapping else win_len,
+        )
+        for seed in seeds
+        for (label, n_copies, k_cnt, coup, refresh) in configs
+        for win_len in window_lens
+    ]
+    if max_workers <= 1:
+        rows = [_eval_exp5_task(t) for t in tasks]
+    else:
+        with ProcessPoolExecutor(max_workers=max_workers) as ex:
+            rows = list(ex.map(_eval_exp5_task, tasks))
+    return rows
+
+
 def run_all_benchmarks(out_dir: Path, include_exp4: bool = True) -> dict[str, Any]:
     """Run the benchmark suite and persist JSON + CSV artifacts in `out_dir`.
 

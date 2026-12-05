@@ -429,4 +429,115 @@ def generate_plots(results_dir: Path) -> list[Path]:
         plt.close(fig)
         saved.append(p5)
 
+    # ------------------------------------------------------------------
+    # Figure 6: Experiment 6 — Additive t-Share Carrier Diffusion Ablation
+    # ------------------------------------------------------------------
+    exp6 = data.get("exp6_shared_carrier_defense")
+    if exp6:
+        e6_cone = exp6.get("strict_deg4_cone_stride_half_L", [])
+        e6_pair = exp6.get("strict_deg4_pair_cone_stride_half_L", [])
+        if e6_cone and e6_pair:
+            fig, axes = plt.subplots(1, 2, figsize=(11.6, 4.3))
+
+            # Panel A: Strict deg>=4 (N=33) peak & L=44/L=96 recovery under overlapping cone (stride=L/2)
+            ax1 = axes[0]
+            cone_specs = [
+                ("Random\nc=2, K=1\n(184x)", "unit_coupled_c2"),
+                ("Random\nK=2, r=6\n(685x)", "coupled_c2_k2_r6"),
+                ("Expander\ne=3, t=1\n(200x)", "expander_e3_k1_r0"),
+                ("Shared\nt=2, sr=0\n(347x)", "shared_t2_e3_sr0"),
+                ("Shared\nt=2, sr=1\n(419x)", "shared_t2_e3_sr1"),
+                ("Shared\nt=2, sr=2\n(491x)", "shared_t2_e3_sr2"),
+            ]
+            xa = np.arange(len(cone_specs))
+            w = 0.36
+            rec44, rec96 = [], []
+            for _, lbl in cone_specs:
+                s44 = [r for r in e6_cone if r["label"] == lbl and r["window_len"] == 44]
+                s96 = [r for r in e6_cone if r["label"] == lbl and r["window_len"] == 96]
+                rec44.append(
+                    100.0
+                    * sum(r["cone_recovered_births"] for r in s44)
+                    / max(1, sum(r["deeper_births"] for r in s44))
+                )
+                rec96.append(
+                    100.0
+                    * sum(r["cone_recovered_births"] for r in s96)
+                    / max(1, sum(r["deeper_births"] for r in s96))
+                )
+
+            b1 = ax1.bar(xa - w / 2, rec44, width=w, color="#1f77b4", alpha=0.85, label="L=44 cone (stride=22)")
+            b2 = ax1.bar(xa + w / 2, rec96, width=w, color="#d62728", alpha=0.85, label="L=96 cone (stride=48)")
+            for bars in (b1, b2):
+                for bar in bars:
+                    h_val = bar.get_height()
+                    ax1.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        h_val + 0.6,
+                        f"{h_val:.1f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=6.8,
+                        fontweight="bold",
+                    )
+            ax1.set_xticks(xa)
+            ax1.set_xticklabels([s[0] for s in cone_specs], fontsize=7.4)
+            ax1.set_ylabel("Strict deg ≥ 4 Births Recovered (%, N=33)")
+            ax1.set_ylim(0, 34)
+            ax1.set_title("A. Overlapping Cone Attack (stride = L/2, strict deg ≥ 4)")
+            ax1.grid(axis="y", alpha=0.25)
+            ax1.legend(loc="upper right", fontsize=7.4, frameon=True)
+
+            # Panel B: Adaptive Pair-Merged Cone Attack (L=96 & L=160, stride=L/2)
+            ax2 = axes[1]
+            pair_specs = [
+                ("Expander\ne=3, t=1\n(200x)", "expander_e3_k1_r0"),
+                ("Shared\nt=2, sr=0\n(347x)", "shared_t2_e3_sr0"),
+                ("Shared\nt=2, sr=1\n(419x)", "shared_t2_e3_sr1"),
+                ("Shared\nt=2, sr=2\n(491x)", "shared_t2_e3_sr2"),
+            ]
+            xb = np.arange(len(pair_specs))
+            p96, p160 = [], []
+            for _, lbl in pair_specs:
+                s96 = [r for r in e6_pair if r["label"] == lbl and r["window_len"] == 96]
+                s160 = [r for r in e6_pair if r["label"] == lbl and r["window_len"] == 160]
+                p96.append(
+                    100.0
+                    * sum(r["cone_recovered_births"] for r in s96)
+                    / max(1, sum(r["deeper_births"] for r in s96))
+                )
+                p160.append(
+                    100.0
+                    * sum(r["cone_recovered_births"] for r in s160)
+                    / max(1, sum(r["deeper_births"] for r in s160))
+                )
+
+            b3 = ax2.bar(xb - w / 2, p96, width=w, color="#9467bd", alpha=0.86, label="L=96 pair_cone (stride=48)")
+            b4 = ax2.bar(xb + w / 2, p160, width=w, color="#2ca02c", alpha=0.86, label="L=160 pair_cone (stride=80)")
+            for bars in (b3, b4):
+                for bar in bars:
+                    h_val = bar.get_height()
+                    ax2.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        h_val + 0.5,
+                        f"{h_val:.1f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.3,
+                        fontweight="bold",
+                    )
+            ax2.set_xticks(xb)
+            ax2.set_xticklabels([s[0] for s in pair_specs], fontsize=8.0)
+            ax2.set_ylabel("Strict deg ≥ 4 Births Recovered (%, N=33)")
+            ax2.set_ylim(0, 24)
+            ax2.set_title("B. Adaptive Pair-Merged Cone Attack (stride = L/2)")
+            ax2.grid(axis="y", alpha=0.25)
+            ax2.legend(loc="upper right", fontsize=7.5, frameon=True)
+
+            fig.tight_layout()
+            p6 = results_dir / "fig6_shared_carrier_ablation.png"
+            fig.savefig(p6)
+            plt.close(fig)
+            saved.append(p6)
+
     return saved

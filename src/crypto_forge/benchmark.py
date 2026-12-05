@@ -23,6 +23,7 @@ from crypto_forge.obfuscator import (
     obfuscate_local_mix,
     obfuscate_masked_band,
     obfuscate_parallel_cover,
+    obfuscate_shared_expander,
 )
 
 
@@ -623,6 +624,170 @@ def run_exp5_expander_defense(
     else:
         with ProcessPoolExecutor(max_workers=max_workers) as ex:
             rows = list(ex.map(_eval_exp5_task, tasks))
+    return rows
+
+
+def _eval_exp6_task(
+    args: tuple[int, str, int, int, int, int, str, int | None],
+) -> dict[str, Any]:
+    """Top-level worker for Experiment 6 (strict deg>=4 births across Exp 4D/5B/6 defenses)."""
+    seed, label, n_wires, n_gates, win_len, stride, attack_mode, excl_deg = args
+    secret = random_reversible_circuit(n_wires=n_wires, n_gates=n_gates, seed=seed)
+    if label == "unit_coupled_c2":
+        obf = obfuscate_interleaved_cover(
+            secret,
+            n_copies=4,
+            mask_degree=3,
+            mask_count=1,
+            interleave_mode="unit_coupled",
+            coupling_per_unit=2,
+            mask_refresh_interval=0,
+            seed=seed + 710,
+        )
+    elif label == "coupled_c2_k2_r6":
+        obf = obfuscate_interleaved_cover(
+            secret,
+            n_copies=4,
+            mask_degree=3,
+            mask_count=2,
+            interleave_mode="unit_coupled",
+            coupling_per_unit=2,
+            mask_refresh_interval=6,
+            seed=seed + 726,
+        )
+    elif label == "expander_e3_k1_r0":
+        obf = obfuscate_interleaved_cover(
+            secret,
+            n_copies=4,
+            mask_degree=3,
+            mask_count=1,
+            interleave_mode="unit_expander",
+            coupling_per_unit=3,
+            mask_refresh_interval=0,
+            seed=seed + 910,
+        )
+    elif label == "shared_t2_e3_sr0":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=2,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=0,
+            seed=seed + 1262,
+        )
+    elif label == "shared_t2_e3_sr1":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=2,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=1,
+            seed=seed + 1269,
+        )
+    elif label == "shared_t2_e3_sr2":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=2,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=2,
+            seed=seed + 1276,
+        )
+    else:
+        raise ValueError(f"unknown exp6 label: {label}")
+
+    verify_honest_slice_contract(secret, obf, seed=seed + 299)
+    rc = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=win_len,
+        stride=stride,
+        max_windows=None,
+        mode=attack_mode,  # type: ignore[arg-type]
+        max_k=24,
+        exclude_input_degree=excl_deg,
+        seed=seed + 8000 + win_len,
+    )
+    return {
+        "seed": seed,
+        "label": label,
+        "attack_mode": attack_mode,
+        "exclude_input_degree": excl_deg if excl_deg is not None else 2,
+        "window_len": win_len,
+        "stride": stride,
+        "width": obf.circuit.n_wires,
+        "gates": len(obf.circuit),
+        "gate_overhead": round(len(obf.circuit) / len(secret), 2),
+        "windows_scanned": rc.windows_scanned,
+        "total_candidate_windows": rc.total_candidate_windows,
+        "circuit_coverage_frac": rc.circuit_coverage_frac,
+        "deeper_births": rc.deeper_births,
+        "cone_recovered_births": rc.recovered_births,
+        "cone_recovery_rate": round(rc.recovery_rate, 4),
+        "cone_min_k": rc.min_k,
+        "cone_median_k": rc.median_k,
+        "cone_median_max_k": rc.median_max_cone_k,
+        "cone_p90_k": rc.p90_k,
+        "cone_exceeded_frac": round(
+            rc.subsets_exceeded_budget / max(1, rc.subsets_within_budget + rc.subsets_exceeded_budget), 4
+        ),
+        "cone_sec": rc.elapsed_sec,
+    }
+
+
+def run_exp6_shared_carrier_defense(
+    n_wires: int = 16,
+    n_gates: int = 36,
+    seeds: tuple[int, ...] = (101, 202, 303, 404, 505, 606),
+    labels: tuple[str, ...] = (
+        "unit_coupled_c2",
+        "coupled_c2_k2_r6",
+        "expander_e3_k1_r0",
+        "shared_t2_e3_sr0",
+        "shared_t2_e3_sr1",
+        "shared_t2_e3_sr2",
+    ),
+    window_lens: tuple[int, ...] = (44, 96, 160),
+    attack_mode: str = "cone",
+    overlapping: bool = True,
+    exclude_input_degree: int | None = 3,
+    max_workers: int = 6,
+) -> list[dict[str, Any]]:
+    """Experiment 6: Additive t-share carrier diffusion vs overlapping cone & pair-cone slicing.
+
+    Evaluates strictly `degree >= 4` births (`exclude_input_degree=3`, eliminating pre-fire raw-input
+    degree-3 artifacts) across all 6 secret circuits (`N = 33` births) under uncapped overlapping
+    `stride = L/2` scanning.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    tasks = [
+        (
+            seed,
+            label,
+            n_wires,
+            n_gates,
+            win_len,
+            max(1, win_len // 2) if overlapping else win_len,
+            attack_mode,
+            exclude_input_degree,
+        )
+        for label in labels
+        for win_len in window_lens
+        for seed in seeds
+    ]
+    if max_workers <= 1:
+        rows = [_eval_exp6_task(t) for t in tasks]
+    else:
+        with ProcessPoolExecutor(max_workers=max_workers) as ex:
+            rows = list(ex.map(_eval_exp6_task, tasks))
     return rows
 
 

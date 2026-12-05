@@ -28,7 +28,7 @@ from crypto_forge.attacks.quadratic import build_degree2_features, build_degree3
 from crypto_forge.circuit import ALL_ONES, Circuit, random_bitsliced_inputs
 from crypto_forge.obfuscator import ObfuscatedCircuit
 
-WindowMode = Literal["window", "cone"]
+WindowMode = Literal["window", "cone", "pair_cone"]
 
 
 def monomial_count(k: int, degree: int) -> int:
@@ -255,6 +255,7 @@ def run_local_window_attack(
     max_windows: int | None = 80,
     mode: WindowMode = "window",
     max_k: int = 24,
+    exclude_input_degree: int | None = None,
     seed: int = 2026,
 ) -> LocalWindowResult:
     """Slide a window across `obf.circuit` and run degree-`degree` GF(2) elimination on local active wires.
@@ -264,6 +265,9 @@ def run_local_window_attack(
     mode:
         - `"window"`: take all wires touched in `G[start:end]` (size `k_win`).
         - `"cone"`: compute backward dependency cones per repeatedly written target in `G[start:end]` (size `k_cone`).
+        - `"pair_cone"`: adaptive upgrade over `"cone"` that also tests pairwise unions
+          `cone(t1) | cone(t2)` fitting within `max_k`, specifically targeting 2-share carrier
+          constructions whose shares may appear in separate target cones within `[start, end)`.
     max_k:
         Maximum local wire subset size `k` for which the attacker runs GF(2) elimination
         (subsets with `k > max_k` are counted as exceeding budget).
@@ -285,6 +289,17 @@ def run_local_window_attack(
     x_va = random_bitsliced_inputs(secret.n_wires, val_samples, seed=seed + 77773)
 
     deeper_tr, deeper_va, _, _ = filter_deeper_births(secret, x_tr, x_va)
+    if exclude_input_degree is not None and deeper_tr.shape[0] > 0:
+        in_tr = _build_features(x_tr, exclude_input_degree)
+        in_va = _build_features(x_va, exclude_input_degree)
+        trivial = set(
+            _check_targets_in_span_fast(
+                in_tr, in_va, deeper_tr, deeper_va, np.arange(deeper_tr.shape[0], dtype=int)
+            )
+        )
+        keep = np.array([i for i in range(deeper_tr.shape[0]) if i not in trivial], dtype=int)
+        deeper_tr = deeper_tr[keep]
+        deeper_va = deeper_va[keep]
     n_deeper = deeper_tr.shape[0]
     m = len(obf.circuit)
     eff_win = min(window_len, m)
@@ -324,6 +339,30 @@ def run_local_window_attack(
                 if not any(c_set <= set(prev) for prev in maximal):
                     maximal.append(c)
             wire_subsets = maximal[:4]
+            if mode == "pair_cone":
+                # Also allow pairing smaller cones (len >= 3) that could hold split carrier shares.
+                pair_pool = [c for c in all_cones if len(c) <= max_k]
+                # Deduplicate maximal subsets within budget up to 8 candidates for pairwise union.
+                pair_cands: list[list[int]] = []
+                for c in sorted(pair_pool, key=len, reverse=True):
+                    c_set = set(c)
+                    if not any(c_set <= set(prev) for prev in pair_cands):
+                        pair_cands.append(c)
+                    if len(pair_cands) >= 8:
+                        break
+                seen_keys = {tuple(w) for w in wire_subsets}
+                merged_pairs: list[list[int]] = []
+                for i_c in range(len(pair_cands)):
+                    s_i = set(pair_cands[i_c])
+                    for j_c in range(i_c + 1, len(pair_cands)):
+                        u = sorted(s_i | set(pair_cands[j_c]))
+                        if len(u) <= max_k:
+                            key = tuple(u)
+                            if key not in seen_keys:
+                                seen_keys.add(key)
+                                merged_pairs.append(u)
+                merged_pairs.sort(key=len, reverse=True)
+                wire_subsets = wire_subsets + merged_pairs[:6]
 
         if wire_subsets:
             window_max_ks.append(max(len(w) for w in wire_subsets))

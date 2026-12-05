@@ -174,6 +174,60 @@ We evaluated 4 expander configurations on the **exact same 6 secret circuits as 
 
 ---
 
+## Experiment 6: Additive $t$-Share Carrier Diffusion, the Pre-Fire Input Artifact, and Adaptive Pair-Cone Slicing
+
+Experiment 5 proved that deterministic Cayley-expander mixing over the dirty-helper bank (`growing`) alone cannot close the small-cone tail because of left-boundary window truncation and static carriers. To test whether **active carrier diffusion** (`obfuscate_shared_expander`, keeping mask degree fixed at $r = 3$, $K = 1$, $P = 4$) closes that tail without increasing mask degree, we built a reversible **2-share additive carrier encoding** paired with deterministic expander refreshes:
+
+$$v_{s,i} = d^{(0)}_{s,i} \oplus d^{(1)}_{s,i} \oplus \prod_{w \in M_{s,i}} w \qquad (M_{s,i} \subset \text{serving},\; |M_{s,i}| = 3).$$
+
+Each logical Toffoli expands across the two additive shares and degree-3 mask (distributing writes across both target shares $d^{(0)}_{s,t}, d^{(1)}_{s,t}$). After every interleaved atomic unit and `e = 3` Cayley-expander steps on `growing`, `share_refresh_per_unit` (`sr`) emits symmetric **paired share-refreshes** ($d^{(0)} \leftarrow d^{(0)} \oplus g_1 g_2,\; d^{(1)} \leftarrow d^{(1)} \oplus g_1 g_2$, preserving $d^{(0)} \oplus d^{(1)}$ identically):
+- `sr = 0` (`shared_t2_e3_sr0`, `347×`): $t = 2$ additive sharing + `growing`-only Cayley expander (no carrier refresh).
+- `sr = 1` (`shared_t2_e3_sr1`, `419×`): adds one post-unit paired refresh on the just-written target carrier `(s, target)` driven by the two most recently Cayley-mixed `growing` wires (chaining backward cones from `end` directly into the expander).
+- `sr = 2` (`shared_t2_e3_sr2`, `491×`): adds a second background paired refresh cycling over all $P \cdot n$ non-control carriers via a coprime stride.
+
+### Methodological Audit Catch: Eliminating Pre-Fire Raw-Input Degree-3 Artifacts (`exclude_input_degree = 3`)
+
+Direct forensic inspection of the winning $L = 96$ cones in our initial Experiment 6 run uncovered a subtle benchmark artifact in `filter_deeper_births`: filtering only births of degree $\le 2$ in the raw public input $x$ left **`21/54` births that are already degree-3 polynomials of $x$ itself**. A degree-3 attacker scanning the pre-fire band-seeding window `[0, 96)` — where raw input wires `0..15` have not yet been scrambled — recovers those raw-input degree-3 births with zero carrier wires (`shares = []`) before a single gate of $C$ executes.
+
+Adding `exclude_input_degree = 3` isolates the **`N = 33` strictly `degree ≥ 4` internal births** across the exact same 6 secret circuits (`seeds = 101..606`, $n = 16$, $|C| = 36$), guaranteeing every recovery is a genuine break of the obfuscated circuit's internal state.
+
+### Experiment 6A (`mode = "cone"`, `stride = L/2`) & 6B (`mode = "pair_cone"`, `stride = L/2`) on Strict `deg ≥ 4` Births (`N = 33`)
+
+To avoid gaming single-target cone extraction, **Experiment 6B** upgrades the adversary to an adaptive **pair-merged cone attacker (`mode = "pair_cone"`)** that explicitly tests pairwise unions $\text{cone}(t_1) \cup \text{cone}(t_2)$ up to $k_{\max} = 24$ inside each window to reunite split 2-share carriers $(d^{(0)}, d^{(1)})$.
+
+| Construction (`P = 4`, deg-3 mask) | Gates (Overhead) | $L$ | `min_k` (6A) | Cones $> k_{\max}$ (6A) | **Exp 6A `cone` (`stride=L/2`, `x/33`, seeds)** | **Exp 6B `pair_cone` (`stride=L/2`, `x/33`, seeds)** |
+|---|---:|---:|---:|---:|---:|---:|
+| `unit_coupled_c2` (Exp 4D random) | `6,620` (`184×`) | `44` | `5` | `4.2%` | **`9/33` (`27.3%`, 5/6)** | — |
+| `unit_coupled_c2` | `6,620` (`184×`) | `96` | `5` | `79.3%` | **`4/33` (`12.1%`, 3/6)** | — |
+| `unit_coupled_c2` | `6,620` (`184×`) | `160` | `7` | `95.4%` | `0/33` (`0.0%`, 0/6) | — |
+| `coupled_c2_k2_r6` (Exp 4D max random) | `24,645` (`685×`) | `44` | `5` | `2.8%` | **`2/33` (`6.1%`, 2/6)** | — |
+| `coupled_c2_k2_r6` | `24,645` (`685×`) | `96` | `5` | `70.5%` | **`2/33` (`6.1%`, 2/6)** | — |
+| `coupled_c2_k2_r6` | `24,645` (`685×`) | `160` | `5` | `97.2%` | `0/33` (`0.0%`, 0/6) | — |
+| `expander_e3_k1_r0` (Exp 5B `growing`-only) | `7,196` (`200×`) | `44` | `5` | `17.7%` | **`7/33` (`21.2%`, 4/6)** | — |
+| `expander_e3_k1_r0` | `7,196` (`200×`) | `96` | `5` | `90.3%` | `0/33` (`0.0%`, 0/6) | **`6/33` (`18.2%`, 4/6)** |
+| `expander_e3_k1_r0` | `7,196` (`200×`) | `160` | `9` | `96.3%` | `0/33` (`0.0%`, 0/6) | **`4/33` (`12.1%`, 3/6)** |
+| `shared_t2_e3_sr0` ($t=2$, no refresh) | `12,483` (`347×`) | `44` | `5` | `26.2%` | `1/33` (`3.0%`, 1/6) | — |
+| `shared_t2_e3_sr0` | `12,483` (`347×`) | `96` | `5` | `91.2%` | `0/33` (`0.0%`, 0/6) | **`4/33` (`12.1%`, 3/6)** |
+| `shared_t2_e3_sr0` | `12,483` (`347×`) | `160` | `5` | `95.5%` | `0/33` (`0.0%`, 0/6) | **`4/33` (`12.1%`, 3/6)** |
+| `shared_t2_e3_sr1` ($t=2$ + target refresh) | `15,081` (`419×`) | `44` | `5` | `23.0%` | `2/33` (`6.1%`, 2/6) | — |
+| `shared_t2_e3_sr1` | `15,081` (`419×`) | `96` | `7` | `93.7%` | `0/33` (`0.0%`, 0/6) | `1/33` (`3.0%`, 1/6) |
+| `shared_t2_e3_sr1` | `15,081` (`419×`) | `160` | `11` | `96.4%` | `0/33` (`0.0%`, 0/6) | `0/33` (`0.0%`, 0/6) |
+| **`shared_t2_e3_sr2`** ($t=2$ + target + bg) | **`17,674` (`491×`)** | `44` | `5` | `7.9%` | **`0/33` (`0.0%`, 0/6)** | — |
+| **`shared_t2_e3_sr2`** | **`17,674` (`491×`)** | `96` | `7` | `94.2%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+| **`shared_t2_e3_sr2`** | **`17,674` (`491×`)** | `160` | `12` | `96.9%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+
+![Additive t-Share Carrier Diffusion Ablation](fig6_shared_carrier_ablation.png)
+
+### Key Findings from Experiment 6
+1. **Both Exp 4D and Exp 5B still genuinely break on strictly `deg ≥ 4` births:** Even after stripping all `21` raw-input degree-3 births, overlapping `stride = L/2` cone slicing still recovers `9/33` (`27.3%`, 5/6) on `unit_coupled_c2`, `2/33` at both $L = 44$ and $L = 96$ on `coupled_c2_k2_r6` (`685×`), and `7/33` (`21.2%`, 4/6) at $L = 44$ on `expander_e3_k1_r0`.
+2. **Adaptive `pair_cone` shatters both `growing`-only expander mixing AND static 2-share splitting:** Although `expander_e3_k1_r0` and `shared_t2_e3_sr0` both score `0/33` under single-target `cone` at $L \in \{96, 160\}$, merging pairs of target cones breaks `expander_e3_k1_r0` (`6/33 = 18.2%` at $L = 96$, `4/33 = 12.1%` at $L = 160$) and reunites static shares on `shared_t2_e3_sr0` (`4/33 = 12.1%` at both $L = 96$ and $L = 160$).
+3. **Active carrier diffusion (`shared_t2_e3_sr2`, `491×`) is the first construction in the suite to achieve `0/33` (`0.0%`, 0/6 seeds) across every tested configuration — at 28% lower gate overhead than `coupled_c2_k2_r6` (`685×`):**
+   - Adding post-unit target share refresh (`sr1`, `419×`) cuts `pair_cone` recovery to `1/33` at $L = 96$ and `0/33` at $L = 160$ (while leaving `2/33` at $L = 44$ `cone`).
+   - Adding the background coprime-stride carrier refresh (`sr2`, `491×`) drives recovery to **`0/33` (`0.0%`, 0/6 seeds)** across all three window lengths $L \in \{44, 96, 160\}$ under overlapping `stride = L/2` `cone` AND across $L \in \{96, 160\}$ under adaptive `pair_cone`.
+   - **Scope caveat:** `0/33` demonstrates empirical resistance to this bounded degree-3 $k_{\max} = 24$ `cone` / `pair_cone` suite (note `pair_cone` was evaluated at $L \in \{96, 160\}$, not $L = 44$), not a proof of iO security against `pair_cone` at $L = 44$, degree-4 attacks, larger $k_{\max}$, or global structural analysis.
+
+---
+
 ## Scope, Methodology & Threat-Model Caveats
 
 To avoid overstating what these benchmarks prove:

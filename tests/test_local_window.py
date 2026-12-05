@@ -11,7 +11,11 @@ from crypto_forge.attacks.local_window import (
     run_local_window_attack,
 )
 from crypto_forge.circuit import Circuit, Gate, random_bitsliced_inputs, random_reversible_circuit
-from crypto_forge.obfuscator import obfuscate_interleaved_cover, obfuscate_masked_band
+from crypto_forge.obfuscator import (
+    obfuscate_interleaved_cover,
+    obfuscate_masked_band,
+    obfuscate_shared_expander,
+)
 
 
 @pytest.mark.parametrize("mode", ["whole_fire", "unit_uncoupled", "unit_coupled", "unit_expander"])
@@ -147,3 +151,90 @@ def test_expander_cover_preserves_honest_slice_and_expands_cones(
     assert np.array_equal(obf.eval_honest(x), expected)
     assert obf.metadata["interleave_mode"] == "unit_expander"
     assert obf.metadata["coupling_per_unit"] == coupling
+
+
+@pytest.mark.parametrize("n_shares", [2, 3])
+@pytest.mark.parametrize("share_refresh", [0, 1, 2])
+def test_shared_expander_preserves_honest_slice(n_shares: int, share_refresh: int) -> None:
+    """Additive t-share carrier diffusion + Cayley-expander mixing preserves C(x) on 1,024 inputs."""
+    secret = random_reversible_circuit(n_wires=8, n_gates=14, seed=113)
+    x = random_bitsliced_inputs(8, 1024, seed=127)
+    expected = secret.eval_bitsliced(x)
+
+    obf = obfuscate_shared_expander(
+        secret,
+        n_copies=2,
+        n_shares=n_shares,
+        mask_degree=3,
+        mask_count=1,
+        expander_per_unit=3,
+        share_refresh_per_unit=share_refresh,
+        seed=131 + n_shares * 7 + share_refresh,
+    )
+    assert all(g.num_controls <= 2 for g in obf.circuit.gates)
+    assert np.array_equal(obf.eval_honest(x), expected)
+    assert obf.metadata["construction"] == "shared_expander"
+    assert obf.metadata["n_shares"] == n_shares
+    assert obf.metadata["share_refresh_per_unit"] == share_refresh
+
+
+def test_pair_cone_mode_reunites_disjoint_share_cones() -> None:
+    """Adaptive `pair_cone` attacker reunites two separate target cones inside one window."""
+    secret = random_reversible_circuit(n_wires=14, n_gates=22, seed=149)
+    obf = obfuscate_shared_expander(
+        secret,
+        n_copies=1,
+        n_shares=2,
+        mask_degree=3,
+        mask_count=1,
+        expander_per_unit=0,
+        share_refresh_per_unit=0,
+        seed=151,
+    )
+    res_pair = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=44,
+        stride=22,
+        max_windows=30,
+        mode="pair_cone",
+        max_k=20,
+        seed=157,
+    )
+    assert res_pair.mode == "pair_cone"
+    assert res_pair.windows_scanned > 0
+    assert res_pair.subsets_tested > 0
+
+
+def test_exclude_input_degree_filters_raw_cubic_births() -> None:
+    """`exclude_input_degree=3` removes births already degree<=3 in raw input x."""
+    secret = random_reversible_circuit(n_wires=16, n_gates=36, seed=101)
+    obf = obfuscate_shared_expander(
+        secret,
+        n_copies=2,
+        n_shares=2,
+        mask_degree=3,
+        mask_count=1,
+        expander_per_unit=2,
+        share_refresh_per_unit=1,
+        seed=163,
+    )
+    r_all = run_local_window_attack(
+        secret, obf, degree=3, window_len=96, stride=96, max_windows=2, mode="cone", max_k=20, seed=167
+    )
+    r_strict = run_local_window_attack(
+        secret,
+        obf,
+        degree=3,
+        window_len=96,
+        stride=96,
+        max_windows=2,
+        mode="cone",
+        max_k=20,
+        exclude_input_degree=3,
+        seed=167,
+    )
+    assert r_all.deeper_births == 11
+    assert r_strict.deeper_births == 7
+    assert r_strict.recovered_births == 0

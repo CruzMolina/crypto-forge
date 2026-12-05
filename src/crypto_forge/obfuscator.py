@@ -816,3 +816,290 @@ def obfuscate_interleaved_cover(
             "gate_count": len(gates),
         },
     )
+
+
+def _compile_shared_fire_units(
+    gate: Gate,
+    slot_shares: Sequence[Sequence[int]],
+    masks: dict[int, list[tuple[int, ...]]],
+    helper_pool: Sequence[int],
+    rng: np.random.Generator,
+) -> list[list[Gate]]:
+    """Compile a logical gate on `t`-share additively split + degree-r masked carriers.
+
+    Invariant for each logical wire `i`:
+        v_i = XOR_{d in slot_shares[i]} d  XOR  XOR_{M in masks[i]} prod(M).
+    Each expanded product unit is XORed into a chosen target share in `slot_shares[gate.target]`,
+    preserving the additive share invariant while distributing writes across all target shares.
+    """
+    target_shares = list(slot_shares[gate.target])
+    if gate.c1 < 0:
+        t_phys = int(target_shares[int(rng.integers(0, len(target_shares)))])
+        return [[Gate(target=t_phys)]]
+
+    c1_shares = slot_shares[gate.c1]
+    terms1: list[list[tuple[int, int]]] = [[(c1_shares[0], gate.p1)]]
+    for d_w in c1_shares[1:]:
+        terms1.append([(d_w, 0)])
+    for mon in masks[gate.c1]:
+        terms1.append([(w, 0) for w in mon])
+
+    if gate.c2 < 0:
+        units = terms1
+    else:
+        c2_shares = slot_shares[gate.c2]
+        terms2: list[list[tuple[int, int]]] = [[(c2_shares[0], gate.p2)]]
+        for d_w in c2_shares[1:]:
+            terms2.append([(d_w, 0)])
+        for mon in masks[gate.c2]:
+            terms2.append([(w, 0) for w in mon])
+        units = []
+        for u in terms1:
+            for v in terms2:
+                merged = _merge_controls(u, v)
+                if merged is not None:
+                    units.append(merged)
+
+    perm = rng.permutation(len(units))
+    n_t = len(target_shares)
+    start_share = int(rng.integers(0, n_t))
+    emitted_units: list[list[Gate]] = []
+    for pos_idx, idx in enumerate(perm):
+        ctrls = units[int(idx)]
+        t_phys = int(target_shares[(start_share + pos_idx) % n_t])
+        forbidden = {t_phys} | {w for w, _ in ctrls}
+        avail = [w for w in helper_pool if w not in forbidden]
+        k_need = max(0, len(ctrls) - 2)
+        if len(avail) < k_need:
+            raise ValueError(
+                f"insufficient dirty helpers: need {k_need}, have {len(avail)} "
+                f"(increase band_wires)"
+            )
+        picked = [int(w) for w in rng.choice(avail, size=k_need, replace=False)] if k_need > 0 else []
+        emitted_units.append(emit_mct_dirty(t_phys, ctrls, picked))
+    return emitted_units
+
+
+def obfuscate_shared_expander(
+    secret: Circuit,
+    n_copies: int = 4,
+    n_shares: int = 2,
+    mask_degree: int = 3,
+    mask_count: int = 1,
+    expander_per_unit: int = 3,
+    share_refresh_per_unit: int = 1,
+    band_per_copy: int | None = None,
+    seed: int = 0,
+) -> ObfuscatedCircuit:
+    """Additive `t`-share carrier diffusion + Cayley-expander mixing (Experiment 6).
+
+    Directly addresses the Experiment 5 obstruction (left-boundary window truncation + static
+    read-only `serving` masks) via two coupled mechanisms while keeping mask degree fixed at `r`:
+      1. Each logical bit `v_{s,i}` is additively shared across `t = n_shares` physical wires
+         (`v_{s,i} = XOR_{j<t} d^(j)_{s,i} XOR prod(M_{s,i})`), so no single physical wire holds
+         `v_{s,i} XOR prod(M_{s,i})` even at a truncated left window edge.
+      2. After every interleaved atomic unit, emits `expander_per_unit` deterministic Cayley-
+         expander gates on the compact `growing` bank followed by `share_refresh_per_unit`
+         symmetric paired share-refreshes (`d^(a) ^= g1*g2`, `d^(b) ^= g1*g2`, leaving
+         `d^(a) XOR d^(b)` identically invariant). Refresh #1 targets the just-written carrier
+         across every slot symmetrically using the two most recently Cayley-mixed `growing`
+         wires, chaining the carrier's backward cone straight into the expander from the right;
+         any additional refreshes sweep all `P*n` carriers via a coprime stride.
+    """
+    if n_copies < 1:
+        raise ValueError("n_copies must be >= 1")
+    if n_shares < 2:
+        raise ValueError("n_shares must be >= 2")
+
+    rng = np.random.default_rng(seed)
+    n = secret.n_wires
+    n_gates = len(secret)
+
+    real_slot = int(rng.integers(0, n_copies))
+    circuits: list[Circuit] = []
+    for slot in range(n_copies):
+        if slot == real_slot:
+            circuits.append(secret)
+        else:
+            circuits.append(random_reversible_circuit(n, n_gates, seed=seed + 1009 * (slot + 1)))
+
+    min_helpers_per_slot = max(6, 2 * mask_degree)
+    n_serving = max(n_copies * (mask_degree + 3), n)
+    n_growing = max(min_helpers_per_slot + 2, 2 * mask_degree + 2)
+    if band_per_copy is not None:
+        target_band = n_copies * band_per_copy
+        if target_band > n_serving + n_growing:
+            n_serving = target_band - n_growing
+
+    b_wires = n_serving + n_growing
+    input_wires = list(range(0, n))
+    ans_wires = list(range(n, 2 * n))
+
+    # Layout: input (n) | answer (n) | P * n * n_shares physical carrier wires | serving | growing
+    cursor = 2 * n
+    slot_shares: list[list[list[int]]] = []
+    all_carrier_wires: list[int] = []
+    for _s in range(n_copies):
+        shares_s: list[list[int]] = []
+        for _i in range(n):
+            ws = list(range(cursor, cursor + n_shares))
+            cursor += n_shares
+            shares_s.append(ws)
+            all_carrier_wires.extend(ws)
+        slot_shares.append(shares_s)
+
+    band_start = cursor
+    total_wires = band_start + b_wires
+    all_band = list(range(band_start, total_wires))
+    serving = all_band[:n_serving]
+    growing = all_band[n_serving:]
+
+    gates: list[Gate] = []
+    # 1. Seed shared band nonlinearly from input_wires (leaving input_wires = x).
+    gates.extend(_emit_band_seeding(input_wires, all_band, 2 * b_wires, rng))
+
+    # 2. Initialize each carrier's auxiliary shares nonlinearly from all_band, then set share 0 so
+    #    XOR_j d^(j)_{s,i} = x_i XOR prod(M_{s,i}).
+    slot_masks: list[dict[int, list[tuple[int, ...]]]] = []
+    for s in range(n_copies):
+        masks_s: dict[int, list[tuple[int, ...]]] = {}
+        for i in range(n):
+            shares_si = slot_shares[s][i]
+            # Seed shares 1..t-1 with balanced linear + nonlinear terms from all_band.
+            for j in range(1, n_shares):
+                dj = shares_si[j]
+                b0 = int(rng.choice(all_band))
+                gates.append(Gate(target=dj, c1=b0, p1=int(rng.integers(0, 2))))
+                for _ in range(2):
+                    c1, c2 = rng.choice(all_band, size=2, replace=False)
+                    gates.append(
+                        Gate(
+                            target=dj,
+                            c1=int(c1),
+                            p1=int(rng.integers(0, 2)),
+                            c2=int(c2),
+                            p2=int(rng.integers(0, 2)),
+                        )
+                    )
+            d0 = shares_si[0]
+            gates.append(Gate(target=d0, c1=input_wires[i], p1=0))
+            for dj in shares_si[1:]:
+                gates.append(Gate(target=d0, c1=dj, p1=0))
+            mons = _sample_monomials(serving, mask_degree, mask_count, rng)
+            masks_s[i] = mons
+            for mon in mons:
+                ctrls = [(w, 0) for w in mon]
+                k_need = max(0, len(ctrls) - 2)
+                picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+                gates.extend(emit_mct_dirty(d0, ctrls, picked))
+        slot_masks.append(masks_s)
+
+    # Scramble original input wires now that all P slots hold masked, shared copies of x.
+    gates.extend(_emit_closing_scramble(input_wires, list(range(total_wires)), 2 * n, rng))
+
+    external_sources = all_carrier_wires + serving
+    expander = _ExpanderMixer(growing, external_sources, rng)
+    gates.extend(expander.emit(2 * len(growing)))
+
+    # Coprime-stride background sweep over all P * n logical carriers for extra share refreshes.
+    all_logical_carriers = [(s, i) for s in range(n_copies) for i in range(n)]
+    n_carriers = len(all_logical_carriers)
+    bg_perm = [all_logical_carriers[int(idx)] for idx in rng.permutation(n_carriers)]
+    bg_stride = max(1, n_carriers // 3)
+    while math.gcd(bg_stride, n_carriers) != 1:
+        bg_stride += 1
+    bg_cursor = 0
+    share_pair_tick = 0
+
+    def _emit_paired_refresh(carrier_s: int, carrier_i: int, use_two_growing: bool) -> None:
+        nonlocal share_pair_tick
+        shares_ci = slot_shares[carrier_s][carrier_i]
+        a_idx = share_pair_tick % n_shares
+        b_idx = (a_idx + 1 + ((share_pair_tick // n_shares) % (n_shares - 1))) % n_shares
+        share_pair_tick += 1
+        wa, wb = shares_ci[a_idx], shares_ci[b_idx]
+
+        # Pull the most recently updated Cayley-expander wire(s) from `growing`.
+        m_g = expander.m
+        last_g = expander.growing[(expander.step - 1) % m_g]
+        if use_two_growing:
+            prev_g = expander.growing[(expander.step - 2) % m_g]
+            c1, c2 = last_g, prev_g
+        else:
+            c1 = last_g
+            # Pick next external wire disjoint from {wa, wb, c1}.
+            ext_w = expander.ext[expander.ext_cursor % expander.e_len]
+            expander.ext_cursor += expander.ext_stride
+            while ext_w in (wa, wb, c1):
+                ext_w = expander.ext[expander.ext_cursor % expander.e_len]
+                expander.ext_cursor += expander.ext_stride
+            c2 = ext_w
+
+        p1 = int(rng.integers(0, 2))
+        p2 = int(rng.integers(0, 2))
+        gates.append(Gate(target=wa, c1=c1, p1=p1, c2=c2, p2=p2))
+        gates.append(Gate(target=wb, c1=c1, p1=p1, c2=c2, p2=p2))
+
+    # 3. Interleave shared atomic units across all P slots with expander + paired share refreshes.
+    for step in range(n_gates):
+        order = [int(x) for x in rng.permutation(n_copies)]
+        active_controls = {
+            s: {circuits[s].gates[step].c1, circuits[s].gates[step].c2} for s in range(n_copies)
+        }
+        slot_units: dict[int, list[list[Gate]]] = {
+            s: _compile_shared_fire_units(circuits[s].gates[step], slot_shares[s], slot_masks[s], growing, rng)
+            for s in order
+        }
+        max_u = max(len(u) for u in slot_units.values())
+        for u_idx in range(max_u):
+            for s in order:
+                if u_idx < len(slot_units[s]):
+                    gates.extend(slot_units[s][u_idx])
+                    if expander_per_unit > 0:
+                        gates.extend(expander.emit(expander_per_unit))
+                    if share_refresh_per_unit >= 1:
+                        _emit_paired_refresh(s, circuits[s].gates[step].target, use_two_growing=True)
+                    for _extra in range(max(0, share_refresh_per_unit - 1)):
+                        # Only refresh carriers not currently being read as controls of an in-flight fire.
+                        for _probe in range(n_carriers):
+                            bg_s, bg_i = bg_perm[bg_cursor % n_carriers]
+                            bg_cursor += bg_stride
+                            if bg_i not in active_controls[bg_s]:
+                                _emit_paired_refresh(bg_s, bg_i, use_two_growing=False)
+                                break
+
+    # 4. Extract only the real slot's logical output (XOR of all shares + degree-r mask) into ans_wires.
+    for i in range(n):
+        for dj in slot_shares[real_slot][i]:
+            gates.append(Gate(target=ans_wires[i], c1=dj, p1=0))
+        for mon in slot_masks[real_slot][i]:
+            ctrls = [(w, 0) for w in mon]
+            k_need = max(0, len(ctrls) - 2)
+            picked = [int(w) for w in rng.choice(growing, size=k_need, replace=False)] if k_need else []
+            gates.extend(emit_mct_dirty(ans_wires[i], ctrls, picked))
+
+    # 5. Closing scramble across all non-answer wires.
+    non_answer = input_wires + all_carrier_wires + all_band
+    gates.extend(_emit_closing_scramble(non_answer, list(range(total_wires)), 2 * len(non_answer), rng))
+
+    return ObfuscatedCircuit(
+        name=(
+            f"shared_expander_t{n_shares}_p{n_copies}_e{expander_per_unit}"
+            f"_sr{share_refresh_per_unit}_k{mask_count}_d{mask_degree}_w{total_wires}"
+        ),
+        circuit=Circuit(n_wires=total_wires, gates=gates),
+        n_logical=n,
+        answer_slice=slice(n, 2 * n),
+        metadata={
+            "construction": "shared_expander",
+            "n_shares": n_shares,
+            "expander_per_unit": expander_per_unit,
+            "share_refresh_per_unit": share_refresh_per_unit,
+            "width": total_wires,
+            "band_wires": b_wires,
+            "mask_degree": mask_degree,
+            "mask_count": mask_count,
+            "parallel_copies": n_copies,
+            "gate_count": len(gates),
+        },
+    )

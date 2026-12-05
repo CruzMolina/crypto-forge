@@ -572,7 +572,7 @@ class _ExpanderMixer:
         self.ext_cursor = 0
         self.rng = rng
 
-    def emit(self, count: int) -> list[Gate]:
+    def emit(self, count: int, forbidden_ext: set[int] | None = None) -> list[Gate]:
         gates: list[Gate] = []
         for _ in range(count):
             sweep = self.step // self.m
@@ -581,6 +581,13 @@ class _ExpanderMixer:
             t_h = self.growing[pos]
             c1 = self.growing[(pos + hop) % self.m]
             c2 = self.ext[self.ext_cursor % self.e_len]
+            self.ext_cursor += self.ext_stride
+            if forbidden_ext:
+                probes = 0
+                while c2 in forbidden_ext and probes < self.e_len:
+                    c2 = self.ext[self.ext_cursor % self.e_len]
+                    self.ext_cursor += self.ext_stride
+                    probes += 1
             gates.append(
                 Gate(
                     target=t_h,
@@ -591,7 +598,6 @@ class _ExpanderMixer:
                 )
             )
             self.step += 1
-            self.ext_cursor += self.ext_stride
         return gates
 
 
@@ -888,6 +894,7 @@ def obfuscate_shared_expander(
     mask_count: int = 1,
     expander_per_unit: int = 3,
     share_refresh_per_unit: int = 1,
+    avoid_active_shares: bool = False,
     band_per_copy: int | None = None,
     seed: int = 0,
 ) -> ObfuscatedCircuit:
@@ -1011,7 +1018,12 @@ def obfuscate_shared_expander(
     bg_cursor = 0
     share_pair_tick = 0
 
-    def _emit_paired_refresh(carrier_s: int, carrier_i: int, use_two_growing: bool) -> None:
+    def _emit_paired_refresh(
+        carrier_s: int,
+        carrier_i: int,
+        use_two_growing: bool,
+        forbidden_ext: set[int] | None = None,
+    ) -> None:
         nonlocal share_pair_tick
         shares_ci = slot_shares[carrier_s][carrier_i]
         a_idx = share_pair_tick % n_shares
@@ -1027,12 +1039,21 @@ def obfuscate_shared_expander(
             c1, c2 = last_g, prev_g
         else:
             c1 = last_g
-            # Pick next external wire disjoint from {wa, wb, c1}.
+            # Pick next external wire disjoint from {wa, wb, c1} (and optionally active step shares).
+            blocked = {wa, wb, c1}
+            if forbidden_ext:
+                blocked = blocked | forbidden_ext
             ext_w = expander.ext[expander.ext_cursor % expander.e_len]
             expander.ext_cursor += expander.ext_stride
-            while ext_w in (wa, wb, c1):
+            probes = 0
+            while ext_w in blocked and probes < expander.e_len:
                 ext_w = expander.ext[expander.ext_cursor % expander.e_len]
                 expander.ext_cursor += expander.ext_stride
+                probes += 1
+            if ext_w in (wa, wb, c1):
+                while ext_w in (wa, wb, c1):
+                    ext_w = expander.ext[expander.ext_cursor % expander.e_len]
+                    expander.ext_cursor += expander.ext_stride
             c2 = ext_w
 
         p1 = int(rng.integers(0, 2))
@@ -1041,11 +1062,25 @@ def obfuscate_shared_expander(
         gates.append(Gate(target=wb, c1=c1, p1=p1, c2=c2, p2=p2))
 
     # 3. Interleave shared atomic units across all P slots with expander + paired share refreshes.
+    prev_step_share_wires: set[int] = set()
     for step in range(n_gates):
         order = [int(x) for x in rng.permutation(n_copies)]
         active_controls = {
             s: {circuits[s].gates[step].c1, circuits[s].gates[step].c2} for s in range(n_copies)
         }
+        forbidden_step_ext: set[int] | None = None
+        curr_step_share_wires: set[int] = set()
+        if avoid_active_shares:
+            # Symmetrically exclude all physical shares of every slot's active (target, c1, c2)
+            # carriers (and the immediately preceding step's carriers for boundary windows) from
+            # both Cayley-expander and background-refresh external controls so neither can drag a
+            # carrier's partner share into the same short window as an active fire unit.
+            for s_act in range(n_copies):
+                g_act = circuits[s_act].gates[step]
+                for log_w in (g_act.target, g_act.c1, g_act.c2):
+                    if log_w >= 0:
+                        curr_step_share_wires.update(slot_shares[s_act][log_w])
+            forbidden_step_ext = curr_step_share_wires | prev_step_share_wires
         slot_units: dict[int, list[list[Gate]]] = {
             s: _compile_shared_fire_units(circuits[s].gates[step], slot_shares[s], slot_masks[s], growing, rng)
             for s in order
@@ -1056,7 +1091,7 @@ def obfuscate_shared_expander(
                 if u_idx < len(slot_units[s]):
                     gates.extend(slot_units[s][u_idx])
                     if expander_per_unit > 0:
-                        gates.extend(expander.emit(expander_per_unit))
+                        gates.extend(expander.emit(expander_per_unit, forbidden_ext=forbidden_step_ext))
                     if share_refresh_per_unit >= 1:
                         _emit_paired_refresh(s, circuits[s].gates[step].target, use_two_growing=True)
                     for _extra in range(max(0, share_refresh_per_unit - 1)):
@@ -1065,8 +1100,15 @@ def obfuscate_shared_expander(
                             bg_s, bg_i = bg_perm[bg_cursor % n_carriers]
                             bg_cursor += bg_stride
                             if bg_i not in active_controls[bg_s]:
-                                _emit_paired_refresh(bg_s, bg_i, use_two_growing=False)
+                                _emit_paired_refresh(
+                                    bg_s,
+                                    bg_i,
+                                    use_two_growing=False,
+                                    forbidden_ext=forbidden_step_ext,
+                                )
                                 break
+        if avoid_active_shares:
+            prev_step_share_wires = curr_step_share_wires
 
     # 4. Extract only the real slot's logical output (XOR of all shares + degree-r mask) into ans_wires.
     for i in range(n):
@@ -1082,10 +1124,11 @@ def obfuscate_shared_expander(
     non_answer = input_wires + all_carrier_wires + all_band
     gates.extend(_emit_closing_scramble(non_answer, list(range(total_wires)), 2 * len(non_answer), rng))
 
+    disjoint_tag = "_disjoint" if avoid_active_shares else ""
     return ObfuscatedCircuit(
         name=(
             f"shared_expander_t{n_shares}_p{n_copies}_e{expander_per_unit}"
-            f"_sr{share_refresh_per_unit}_k{mask_count}_d{mask_degree}_w{total_wires}"
+            f"_sr{share_refresh_per_unit}{disjoint_tag}_k{mask_count}_d{mask_degree}_w{total_wires}"
         ),
         circuit=Circuit(n_wires=total_wires, gates=gates),
         n_logical=n,
@@ -1095,6 +1138,7 @@ def obfuscate_shared_expander(
             "n_shares": n_shares,
             "expander_per_unit": expander_per_unit,
             "share_refresh_per_unit": share_refresh_per_unit,
+            "avoid_active_shares": int(avoid_active_shares),
             "width": total_wires,
             "band_wires": b_wires,
             "mask_degree": mask_degree,

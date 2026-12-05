@@ -155,7 +155,10 @@ def test_expander_cover_preserves_honest_slice_and_expands_cones(
 
 @pytest.mark.parametrize("n_shares", [2, 3])
 @pytest.mark.parametrize("share_refresh", [0, 1, 2])
-def test_shared_expander_preserves_honest_slice(n_shares: int, share_refresh: int) -> None:
+@pytest.mark.parametrize("avoid_active_shares", [False, True])
+def test_shared_expander_preserves_honest_slice(
+    n_shares: int, share_refresh: int, avoid_active_shares: bool
+) -> None:
     """Additive t-share carrier diffusion + Cayley-expander mixing preserves C(x) on 1,024 inputs."""
     secret = random_reversible_circuit(n_wires=8, n_gates=14, seed=113)
     x = random_bitsliced_inputs(8, 1024, seed=127)
@@ -169,6 +172,7 @@ def test_shared_expander_preserves_honest_slice(n_shares: int, share_refresh: in
         mask_count=1,
         expander_per_unit=3,
         share_refresh_per_unit=share_refresh,
+        avoid_active_shares=avoid_active_shares,
         seed=131 + n_shares * 7 + share_refresh,
     )
     assert all(g.num_controls <= 2 for g in obf.circuit.gates)
@@ -176,6 +180,7 @@ def test_shared_expander_preserves_honest_slice(n_shares: int, share_refresh: in
     assert obf.metadata["construction"] == "shared_expander"
     assert obf.metadata["n_shares"] == n_shares
     assert obf.metadata["share_refresh_per_unit"] == share_refresh
+    assert obf.metadata["avoid_active_shares"] == int(avoid_active_shares)
 
 
 def test_pair_cone_mode_reunites_disjoint_share_cones() -> None:

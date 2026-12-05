@@ -699,6 +699,41 @@ def _eval_exp6_task(
             share_refresh_per_unit=2,
             seed=seed + 1276,
         )
+    elif label == "shared_t2_e3_sr2_disjoint":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=2,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=2,
+            avoid_active_shares=True,
+            seed=seed + 1276,
+        )
+    elif label == "shared_t3_e3_sr2":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=3,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=2,
+            seed=seed + 1277,
+        )
+    elif label == "shared_t3_e3_sr2_disjoint":
+        obf = obfuscate_shared_expander(
+            secret,
+            n_copies=4,
+            n_shares=3,
+            mask_degree=3,
+            mask_count=1,
+            expander_per_unit=3,
+            share_refresh_per_unit=2,
+            avoid_active_shares=True,
+            seed=seed + 1277,
+        )
     else:
         raise ValueError(f"unknown exp6 label: {label}")
 

@@ -29,6 +29,7 @@ uv run crypto-forge all --fast   # Experiments 1–3 (~50s on Apple Silicon)
 uv run crypto-forge all          # Full Experiments 1–4D (~16 min on Apple Silicon)
 uv run python scripts/run_exp5.py  # Experiment 5: deterministic Cayley-expander mixing
 uv run python scripts/run_exp6.py  # Experiment 6: additive t-share carrier diffusion & pair_cone
+uv run python scripts/run_exp7.py  # Experiment 7: zero-overhead active-share avoidance & t=3 ablation
 ```
 
 All raw JSON/CSV measurements, plots, and analysis (including threat-model caveats) are saved in [`results/REPORT.md`](results/REPORT.md).
@@ -52,6 +53,8 @@ See [`results/REPORT.md`](results/REPORT.md) for full tables and plots:
    - **Forensic audit catch (`exclude_input_degree = 3`):** Filtering only `deg ≤ 2` births in $x$ left `21/54` births already degree-3 in raw $x$ (giving spurious `[0, 96)` pre-fire hits before any gate of $C$ runs). Restricting to the `33` strictly `deg ≥ 4` births isolates genuine obfuscation breaks — on which Exp 4D (`unit_coupled_c2`: `9/33 = 27.3%`; `coupled_c2_k2_r6` at `685×`: `2/33 = 6.1%` at $L=44, 96$) and Exp 5B (`expander_e3_k1_r0`: `7/33 = 21.2%` at $L=44$) still break.
    - **Adaptive `pair_cone` breaks static sharing and `growing`-only expanders:** Merging pairs of target cones ($\le k_{\max}$) at $L \in \{96, 160\}$ (`stride = L/2`) breaks both `expander_e3_k1_r0` (`6/33 = 18.2%`, `4/33 = 12.1%`) and unrefreshed 2-share `shared_t2_e3_sr0` (`4/33 = 12.1%` at both $L=96, 160$).
    - **Active carrier diffusion (`shared_t2_e3_sr2`, `491×` — 28% cheaper than `685×` random defense):** Combining $t = 2$ additive carrier sharing + `e = 3` Cayley expander + symmetric target & background paired share-refreshes achieves **`0/33` (`0.0%`, 0/6 seeds)** across all $L \in \{44, 96, 160\}$ (`cone`, `stride = L/2`) AND **`0/33` (`0.0%`, 0/6 seeds)** across $L \in \{96, 160\}$ (`pair_cone`, `stride = L/2`). Pushing `pair_cone` down to $L = 44$ (`stride = 22`, `21 min`, `98.3%` coverage) still holds `5/6` seeds at `0/33` while exposing a single **`1/33` (`3.0%`, 1/6 seeds, `k = 24`)** fire-region coincidence on seed 303 where a background refresh's external control reunited both shares of logical wire 12 inside one 44-gate window.
+7. **Zero-Overhead Active-Share Avoidance Closes the Residual `L = 44` `pair_cone` Leak (Experiment 7, strict `deg ≥ 4`, $N = 33$, 6 seeds):**
+   - Symmetrically excluding all $P$ slots' current- and previous-step active `(target, c1, c2)` share wires from external controls of both `_ExpanderMixer` and background refreshes (`shared_t2_e3_sr2_disjoint`, `avoid_active_shares=True`) adds **0% extra gate overhead** (`17,674` gates, `491×`) and achieves **`0/33` (`0.0%`, 0/6 seeds)** across every tested combination of $L \in \{44, 96, 160\}$ under BOTH `cone` and adaptive `pair_cone` (`4,714` overlapping `L = 44` windows, `98.3%` coverage, `96.9%` of merged pairs solved within $k_{\max} = 24$). The $t = 3$ ablation (`shared_t3_e3_sr2`, `782×`) likewise holds `0/33` on `L ∈ {44, 96, 160}` `cone` and `L ∈ {96, 160}` `pair_cone`.
 
 ## Scope & Caveats
 

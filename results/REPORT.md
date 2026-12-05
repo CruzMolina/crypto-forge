@@ -229,6 +229,33 @@ To avoid gaming single-target cone extraction, **Experiment 6B** upgrades the ad
 
 ---
 
+## Experiment 7: Closing the Residual `L = 44` `pair_cone` Tail via Zero-Overhead Active-Share Avoidance & $t = 3$ Ablation
+
+Experiment 6's forensic trace on seed 303 pinpointed the exact mechanism behind the single `1/33` (`3.0%`) `L = 44` `pair_cone` leak on `shared_t2_e3_sr2`: inside `[6534, 6578)`, a bare fire gate read share 0 (`wire 88`) of logical wire 12 while a background refresh gate near the left edge of the window pulled share 1 (`wire 89`) as its external control, reuniting `{88, 89}` alongside wire 12's 3-wire `serving` mask `{160, 166, 173}` inside a merged `k = 24` cone.
+
+To test whether eliminating that accidental external-control collision closes the `L = 44` `pair_cone` tail without adding gates — and to compare against increasing share count to $t = 3$ — we evaluated two constructions (`scripts/run_exp7.py`, strict `deg ≥ 4`, `N = 33`, overlapping `stride = L/2`, 6 seeds):
+
+1. **`shared_t2_e3_sr2_disjoint` (`avoid_active_shares=True`, `491×` — 0% extra gate overhead):** Symmetrically excludes the physical shares of every parallel slot's active `(target, c1, c2)` carriers (plus the immediately preceding logical step's active carriers for step-boundary windows) from the external-control pool of both `_ExpanderMixer.emit` and background paired refreshes. Because all $P = 4$ slots are excluded identically, the schedule reveals nothing about `real_slot` and keeps the exact same `17,674`-gate (`491×`, $W = 192$) footprint as `shared_t2_e3_sr2`.
+2. **`shared_t3_e3_sr2` ($t = 3$ additive shares, `782×`, $W = 256$):** Splits each logical wire across 3 additive shares plus its degree-3 `serving` mask (`28,170` gates).
+
+| Construction (`P = 4`, deg-3 mask) | Gates (Overhead) | $L$ | `min_k` (7A) | Cones $> k_{\max}$ (7A / 7B) | **Exp 7A `cone` (`stride=L/2`, `x/33`, seeds)** | **Exp 7B `pair_cone` (`stride=L/2`, `x/33`, seeds)** |
+|---|---:|---:|---:|---:|---:|---:|
+| `shared_t2_e3_sr2` (Exp 6 baseline) | `17,674` (`491×`) | `44` | `5` | `7.9%` / `3.6%` | `0/33` (`0.0%`, 0/6) | **`1/33` (`3.0%`, 1/6)** |
+| **`shared_t2_e3_sr2_disjoint`** (0% overhead) | **`17,674` (`491×`)** | `44` | `5` | `6.9%` / `3.1%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+| **`shared_t2_e3_sr2_disjoint`** | **`17,674` (`491×`)** | `96` | `7` | `94.3%` / `77.0%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+| **`shared_t2_e3_sr2_disjoint`** | **`17,674` (`491×`)** | `160` | `12` | `96.9%` / `89.4%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+| `shared_t3_e3_sr2` ($t = 3$, $W = 256$) | `28,170` (`782×`) | `44` | `5` | `6.7%` / — | **`0/33` (`0.0%`, 0/6)** | — |
+| `shared_t3_e3_sr2` | `28,170` (`782×`) | `96` | `7` | `95.0%` / `71.8%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+| `shared_t3_e3_sr2` | `28,170` (`782×`) | `160` | `10` | `96.3%` / `90.6%` | **`0/33` (`0.0%`, 0/6)** | **`0/33` (`0.0%`, 0/6)** |
+
+### Key Findings from Experiment 7
+1. **Zero-overhead active-share avoidance (`shared_t2_e3_sr2_disjoint`, `491×`) drives ALL 6 combinations of `L ∈ {44, 96, 160}` × `{cone, pair_cone}` to `0/33` (`0.0%`, 0/6 seeds):**
+   - At `L = 44` `pair_cone` (`stride = 22`, `4,714` overlapping windows across 6 seeds, `98.3%` mean circuit coverage, `1,322.9 s` wall time), `96.9%` of merged cone pairs remained within the `k ≤ 24` budget (`over = 3.1%`, range `2.8–3.4%`) and were solved via GF(2) cubic elimination — confirming the `0/33` result is genuine share separation, not a window-skipping artifact.
+   - Because `shared_t2_e3_sr2_disjoint` already closes the `L = 44` `pair_cone` leak at `491×` (0% extra gates over `shared_t2_e3_sr2`), it dominates paying `782×` for $t = 3$ against this attacker; we therefore did not spend an additional ~35 min running `shared_t3_e3_sr2` at `L = 44` `pair_cone`.
+2. **Scope caveat:** `0/33` across `L ∈ {44, 96, 160}` under both `cone` and `pair_cone` characterizes resistance against this bounded degree-3, $k_{\max} = 24$ pairwise-cone attacker — not a proof of iO security against higher-degree ($d \ge 4$) attacks, triple-cone merging, larger $k_{\max}$, or global structural analysis.
+
+---
+
 ## Scope, Methodology & Threat-Model Caveats
 
 To avoid overstating what these benchmarks prove:

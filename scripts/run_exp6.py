@@ -47,7 +47,8 @@ def main() -> None:
     out_dir = Path("results")
     bench_path = out_dir / "benchmarks.json"
 
-    # Exp 6B first (fast ~90s): adaptive pair_cone attack at L in {96, 160} on the 4 expander/shared configs.
+    # Exp 6B first: adaptive pair_cone attack at L in {96, 160} on the 4 expander/shared configs,
+    # plus the targeted L = 44 stress test on the strongest defense (`shared_t2_e3_sr2`).
     pair_labels = ("expander_e3_k1_r0", "shared_t2_e3_sr0", "shared_t2_e3_sr1", "shared_t2_e3_sr2")
     t1 = time.perf_counter()
     rows_pair = run_exp6_shared_carrier_defense(
@@ -58,12 +59,22 @@ def main() -> None:
         exclude_input_degree=3,
         max_workers=8,
     )
+    rows_pair.extend(
+        run_exp6_shared_carrier_defense(
+            labels=("shared_t2_e3_sr2",),
+            window_lens=(44,),
+            attack_mode="pair_cone",
+            overlapping=True,
+            exclude_input_degree=3,
+            max_workers=6,
+        )
+    )
     t_pair = time.perf_counter() - t1
     _summarize(
         f"EXP 6B: ADAPTIVE PAIR-MERGED CONE ATTACK (strict deg>=4, stride=L/2, 6 seeds, {t_pair:.1f}s)",
         rows_pair,
         pair_labels,
-        (96, 160),
+        (44, 96, 160),
     )
     _write_csv(out_dir / "exp6_strict_deg4_pair_cone.csv", rows_pair)
 

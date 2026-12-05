@@ -12,6 +12,7 @@ from crypto_forge.attacks.local_window import (
 )
 from crypto_forge.circuit import Circuit, Gate, random_bitsliced_inputs, random_reversible_circuit
 from crypto_forge.obfuscator import (
+    _ExpanderMixer,
     obfuscate_interleaved_cover,
     obfuscate_masked_band,
     obfuscate_shared_expander,
@@ -243,3 +244,50 @@ def test_exclude_input_degree_filters_raw_cubic_births() -> None:
     assert r_all.deeper_births == 11
     assert r_strict.deeper_births == 7
     assert r_strict.recovered_births == 0
+
+
+def test_expander_mixer_skips_forbidden_ext() -> None:
+    """`_ExpanderMixer.emit(..., forbidden_ext=...)` avoids forbidden external controls."""
+    growing = list(range(100, 108))
+    ext = list(range(0, 32))
+    forbidden = {2, 5, 11, 17, 23, 29}
+    mixer = _ExpanderMixer(growing, ext, np.random.default_rng(71))
+    gates = mixer.emit(40, forbidden_ext=forbidden)
+    assert len(gates) == 40
+    assert all(g.target in growing and g.c1 in growing for g in gates)
+    assert all(g.c2 not in forbidden for g in gates)
+
+
+def test_avoid_active_shares_zero_overhead_and_reroutes_ext() -> None:
+    """`avoid_active_shares=True` adds zero gates, preserves C(x), and re-routes external controls."""
+    secret = random_reversible_circuit(n_wires=10, n_gates=16, seed=173)
+    x = random_bitsliced_inputs(10, 512, seed=179)
+    expected = secret.eval_bitsliced(x)
+
+    obf_base = obfuscate_shared_expander(
+        secret,
+        n_copies=4,
+        n_shares=2,
+        mask_degree=3,
+        mask_count=1,
+        expander_per_unit=3,
+        share_refresh_per_unit=2,
+        avoid_active_shares=False,
+        seed=181,
+    )
+    obf_disj = obfuscate_shared_expander(
+        secret,
+        n_copies=4,
+        n_shares=2,
+        mask_degree=3,
+        mask_count=1,
+        expander_per_unit=3,
+        share_refresh_per_unit=2,
+        avoid_active_shares=True,
+        seed=181,
+    )
+    assert len(obf_disj.circuit) == len(obf_base.circuit)
+    assert obf_disj.circuit.n_wires == obf_base.circuit.n_wires
+    assert np.array_equal(obf_disj.eval_honest(x), expected)
+    rerouted = sum(g1 != g2 for g1, g2 in zip(obf_base.circuit.gates, obf_disj.circuit.gates, strict=True))
+    assert rerouted > 0
